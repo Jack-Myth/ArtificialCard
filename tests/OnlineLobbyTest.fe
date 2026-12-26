@@ -1,0 +1,128 @@
+import network;
+import stdio;
+import json;
+import text;
+import time;
+import proto from "../shared/Protocol";
+
+class TestPeer {
+    var Name = "";
+    var Sock: network.Socket;
+    var Framing: proto.LineFraming;
+
+    def TestPeer(name: string, host: string, port: number) {
+        this.Name = name;
+        this.Framing = proto.LineFraming();
+        var s = network.CreateTcp("ipv4");
+        var done = network.Connect(s, host, port);
+        if (!done) {
+            var p = network.Poll(s, false, true, 1000);
+            if (!p.Writable || !network.FinishConnect(s)) {
+                throw Error("Failed to connect peer " + name);
+            }
+        }
+        this.Sock = s;
+    }
+
+    def Send(msg: object) {
+        var ok = proto.SendAll(this.Sock, proto.EncodePacket(msg));
+        if (!ok) { throw Error("Send failed for " + this.Name); }
+    }
+
+    def WaitType(wantType: string, timeoutMs: number): object {
+        var waited = 0;
+        while (waited < timeoutMs) {
+            var chunk = network.Receive(this.Sock, 65536);
+            if (chunk != null && chunk.Length > 0) {
+                this.Framing.Append(chunk.ToString());
+                var msgs = this.Framing.PopMessages();
+                for (var i = 0; i < msgs.Length; i += 1) {
+                    var t = json.GetOrDefault(msgs[i], "type", "") as string;
+                    if (t == wantType) { return msgs[i]; }
+                }
+            }
+            time.Sleep(0.02);
+            waited += 20;
+        }
+        throw Error(this.Name + " timed out waiting for message type: " + wantType);
+    }
+
+    def Close() {
+        network.Close(this.Sock);
+    }
+}
+
+def main() {
+    var host = "127.0.0.1";
+    var port = 19527;
+    if (stdio.IO.Exists("data/server.json")) {
+        var cfg = json.Parse(stdio.IO.ReadAllText("data/server.json")) as object;
+        host = json.GetOrDefault(cfg, "host", host) as string;
+        port = json.GetOrDefault(cfg, "port", port) as number;
+    }
+
+    var a = TestPeer("HostA", host, port);
+    var b = TestPeer("GuestB", host, port);
+    try {
+        // 1. Both identify with custom Player IDs
+        a.Send({ type: "hello", playerId: "CatgirlHost" });
+        var ha = a.WaitType("hello_ok", 3000);
+        stdio.Console.PrintLine("1. HostA hello_ok: " + (json.GetOrDefault(ha, "playerId", "") as string));
+
+        b.Send({ type: "hello", playerId: "ChallengerB" });
+        var hb = b.WaitType("hello_ok", 3000);
+        stdio.Console.PrintLine("2. GuestB hello_ok: " + (json.GetOrDefault(hb, "playerId", "") as string));
+
+        // 2. HostA creates a PVP room
+        a.Send({ type: "create_room", roomName: "喵喵AI娘擂台", isBot: false, playerId: "CatgirlHost" });
+        var created = a.WaitType("room_created", 3000);
+        var rm = json.GetOrDefault(created, "room", object()) as object;
+        var rid = json.GetOrDefault(rm, "id", -1) as number;
+        stdio.Console.PrintLine("3. HostA created Room #" + text.FormatInt(rid) + " (" + (json.GetOrDefault(rm, "name", "") as string) + ")");
+
+        // 3. GuestB pulls room list & verifies room exists
+        b.Send({ type: "list_rooms" });
+        var rlist = b.WaitType("room_list", 3000);
+        var rooms = json.GetOrDefault(rlist, "rooms", []) as Array;
+        var found = false;
+        for (var i = 0; i < rooms.Length; i += 1) {
+            var item = rooms[i] as object;
+            if ((json.GetOrDefault(item, "id", -1) as number) == rid) {
+                found = true;
+            }
+        }
+        if (!found) { throw Error("GuestB did not see created room in list_rooms!"); }
+        stdio.Console.PrintLine("4. GuestB listed " + text.FormatInt(rooms.Length) + " room(s) and found Room #" + text.FormatInt(rid));
+
+        // 4. GuestB joins HostA's room -> both receive state_sync!
+        b.Send({ type: "join_room", roomId: rid, playerId: "ChallengerB" });
+        var syncA = a.WaitType("state_sync", 3000);
+        var syncB = b.WaitType("state_sync", 3000);
+        stdio.Console.PrintLine("5. Match started! HostA side=" + text.FormatInt(json.GetOrDefault(syncA, "yourSide", -1) as number) +
+            ", GuestB side=" + text.FormatInt(json.GetOrDefault(syncB, "yourSide", -1) as number));
+
+        // 5. Both ready up -> receive battle_report!
+        a.Send({ type: "ready" });
+        b.Send({ type: "ready" });
+        var repA = a.WaitType("battle_report", 4000);
+        var repB = b.WaitType("battle_report", 4000);
+        var repObj = json.GetOrDefault(repA, "report", object()) as object;
+        stdio.Console.PrintLine("6. Round 1 battle resolved! Winner side=" + text.FormatInt(json.GetOrDefault(repObj, "winner", -1) as number));
+
+        // 6. HostA leaves -> GuestB notified & room cleaned up
+        a.Send({ type: "leave_room" });
+        var leftA = a.WaitType("left_room", 3000);
+        var oppLeftB = b.WaitType("opponent_left", 3000);
+        stdio.Console.PrintLine("7. Leave room clean! GuestB got: " + (json.GetOrDefault(oppLeftB, "message", "") as string));
+
+        // 7. Verify room list is now empty again
+        b.Send({ type: "list_rooms" });
+        var afterList = b.WaitType("room_list", 3000);
+        var afterRooms = json.GetOrDefault(afterList, "rooms", []) as Array;
+        stdio.Console.PrintLine("8. Remaining rooms after leave: " + text.FormatInt(afterRooms.Length));
+        stdio.Console.PrintLine("ALL ONLINE LOBBY E2E CHECKS PASSED!");
+    } finally {
+        a.Close();
+        b.Close();
+    }
+}

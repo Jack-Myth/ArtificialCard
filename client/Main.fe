@@ -17,7 +17,12 @@ class GameClient {
     var Ui: uiMod.GameUI;
 
     var Screen = "menu"; // "menu" | "online" | "pool" | "game"
+    var ServerHost = "127.0.0.1";
     var ServerPort = 19527;
+    var LobbyRooms: Array<object> = [];
+    var WaitingRoomId = -1;
+    var WaitingRoomName = "";
+
     var SelectedPackIds: Array<string> = [];
     var PoolSeriesFilter = "all";
     var CustomPool: Array<string> = [];
@@ -50,9 +55,10 @@ class GameClient {
     var CurP0: object;
     var CurP1: object;
 
-    def GameClient(app: rk.Application, startMode: string, host: string, port: number) {
+    def GameClient(app: rk.Application, startMode: string) {
         this.App = app;
-        this.ServerPort = port;
+        this.LoadServerConfig();
+
         this.Registry = reg.CardRegistry();
         this.Registry.LoadFromDataDir("data");
         this.MaxDeckSize = this.Registry.Config.MaxDeckSize;
@@ -68,49 +74,103 @@ class GameClient {
         this.Ui = uiMod.GameUI(app, this.Registry, @[self](action: string, param: number): void {
             self.HandleAction(action, param);
         });
-        if (host != "") { this.Ui.InputHost.SetText(host); }
+        this.LoadPlayerProfile();
 
         this.Net = net.NetClient(this.Registry, this.CustomPool);
+        this.Net.PlayerId = this.GetPlayerId();
+
         if (startMode == "local") {
             this.EnterLocalGame();
-        } else if (startMode == "bot" || startMode == "pvp") {
-            this.EnterOnlineGame(startMode);
+        } else if (startMode == "online") {
+            this.EnterOnlineLobby();
         } else {
             this.EnterMainMenu();
         }
     }
 
+    private def LoadServerConfig() {
+        if (stdio.IO.Exists("data/server.json")) {
+            try {
+                var cfg = json.Parse(stdio.IO.ReadAllText("data/server.json")) as object;
+                this.ServerHost = json.GetOrDefault(cfg, "host", "127.0.0.1") as string;
+                this.ServerPort = json.GetOrDefault(cfg, "port", 19527) as number;
+            } catch (err) {}
+        }
+    }
+
+    private def LoadPlayerProfile() {
+        if (stdio.IO.Exists("data/player_profile.json")) {
+            try {
+                var prof = json.Parse(stdio.IO.ReadAllText("data/player_profile.json")) as object;
+                var pid = json.GetOrDefault(prof, "playerId", "") as string;
+                if (pid != "") { this.Ui.InputName.SetText(pid); }
+            } catch (err) {}
+        }
+    }
+
+    private def SavePlayerProfile(pid: string) {
+        try {
+            stdio.IO.WriteAllText("data/player_profile.json", json.Stringify({ playerId: pid }, 2));
+        } catch (err) {}
+    }
+
+    private def GetPlayerId(): string {
+        var pid = this.Ui.InputName.TextValue;
+        if (pid == "") { pid = "架构师"; }
+        return pid;
+    }
+
     def EnterMainMenu() {
         this.Screen = "menu";
         this.Replaying = false;
+        this.WaitingRoomId = -1;
+        this.WaitingRoomName = "";
+        this.LobbyRooms.SetLength(0);
         this.NoticeText = "";
         this.Net.Close();
-        this.Net.StatusText = "请选择单机或联机模式";
+        this.Net.StatusText = "未连接服务器";
         this.Board.ShowGalleryShowcase();
     }
 
     def EnterLocalGame() {
         this.Screen = "game";
         this.Replaying = false;
+        this.WaitingRoomId = -1;
+        this.WaitingRoomName = "";
         this.NoticeText = "";
+        this.Net.PlayerId = this.GetPlayerId();
         this.Net.SetPool(this.CustomPool);
         this.Net.StartLocal();
     }
 
-    def EnterOnlineGame(mode: string) {
-        var host = this.Ui.InputHost.TextValue;
-        if (host == "") { host = "127.0.0.1"; }
-        var playerName = this.Ui.InputName.TextValue;
-        if (playerName == "") { playerName = "架构师"; }
+    def EnterOnlineLobby() {
+        this.Screen = "online";
+        this.Replaying = false;
+        this.NoticeText = "";
         this.Net.SetPool(this.CustomPool);
-        var ok = this.Net.TryConnect(host, this.ServerPort, mode, playerName);
-        if (ok) {
-            this.Screen = "game";
-            this.Replaying = false;
-            this.NoticeText = "";
+        if (this.Net.Connected && !this.Net.LocalFallback) {
+            this.Net.RequestRoomList();
         } else {
-            this.Screen = "online";
-            this.NoticeText = "无法连接服务端 " + host + ":19527，请先运行 scripts\\RunServer.ps1！";
+            this.Net.StatusText = "未连接服务器";
+        }
+    }
+
+    def ConnectOrUpdateServer() {
+        var pid = this.GetPlayerId();
+        this.SavePlayerProfile(pid);
+        this.Net.SetPool(this.CustomPool);
+        if (this.Net.Connected && !this.Net.LocalFallback) {
+            this.Net.UpdateIdentity(pid);
+            this.NoticeText = "玩家 ID 已更新为 [" + pid + "] 并刷新了房间列表！";
+            return;
+        }
+        var ok = this.Net.ConnectServer(this.ServerHost, this.ServerPort, pid);
+        if (ok) {
+            this.WaitingRoomId = -1;
+            this.WaitingRoomName = "";
+            this.NoticeText = "已连接到服务器，你可以创建房间或加入右侧房间。";
+        } else {
+            this.NoticeText = "无法连接到服务器，请稍后重试。";
         }
     }
 
@@ -119,7 +179,7 @@ class GameClient {
         var payload = json.Stringify({ name: "自定义架构师牌库", packs: this.SelectedPackIds }, 2);
         stdio.IO.WriteAllText("data/custom_pool.json", payload);
         this.Net.SetPool(this.CustomPool);
-        this.NoticeText = "牌库合集已保存至 data/custom_pool.json（" + text.FormatInt(this.SelectedPackIds.Length) +
+        this.NoticeText = "牌库合集已保存（" + text.FormatInt(this.SelectedPackIds.Length) +
             " 个合集，共 " + text.FormatInt(this.CustomPool.Length) + " 张牌）！";
     }
 
@@ -154,6 +214,12 @@ class GameClient {
         this.OppStamina = json.GetOrDefault(opp, "stamina", 50) as number;
         this.OppMaxStamina = json.GetOrDefault(opp, "maxStamina", 50) as number;
         this.OppFirepower = json.GetOrDefault(opp, "firepower", 1) as number;
+
+        if (this.Screen != "game") {
+            this.Screen = "game";
+            this.WaitingRoomId = -1;
+            this.WaitingRoomName = "";
+        }
 
         if (!this.Replaying) {
             this.Board.ShowPrepShowcase(this.MyDeck, this.PendingOffer);
@@ -221,9 +287,51 @@ class GameClient {
         if (action == "menu") {
             this.EnterMainMenu();
             return;
+        } else if (action == "leave_game") {
+            if (!this.Net.LocalFallback && this.Net.Connected) {
+                this.Net.LeaveRoom();
+                this.Replaying = false;
+                this.WaitingRoomId = -1;
+                this.WaitingRoomName = "";
+                this.Screen = "online";
+                this.NoticeText = "已退出对局房间，返回联机大厅。";
+            } else {
+                this.EnterMainMenu();
+            }
+            return;
         } else if (action == "open_online") {
-            this.Screen = "online";
-            this.NoticeText = "";
+            this.EnterOnlineLobby();
+            return;
+        } else if (action == "connect_server") {
+            this.ConnectOrUpdateServer();
+            return;
+        } else if (action == "refresh_rooms") {
+            this.Net.RequestRoomList();
+            this.NoticeText = "已向服务器拉取最新房间列表！";
+            return;
+        } else if (action == "create_room_pvp") {
+            var pid = this.GetPlayerId();
+            this.SavePlayerProfile(pid);
+            this.Net.SetPool(this.CustomPool);
+            this.Net.CreateRoom(this.Ui.InputRoomName.TextValue, false, pid);
+            return;
+        } else if (action == "create_room_bot") {
+            var pid = this.GetPlayerId();
+            this.SavePlayerProfile(pid);
+            this.Net.SetPool(this.CustomPool);
+            this.Net.CreateRoom(this.Ui.InputRoomName.TextValue, true, pid);
+            return;
+        } else if (action == "join_room") {
+            var pid = this.GetPlayerId();
+            this.SavePlayerProfile(pid);
+            this.Net.SetPool(this.CustomPool);
+            this.Net.JoinRoom(param, pid);
+            return;
+        } else if (action == "leave_room") {
+            this.Net.LeaveRoom();
+            this.WaitingRoomId = -1;
+            this.WaitingRoomName = "";
+            this.NoticeText = "已取消房间并返回大厅。";
             return;
         } else if (action == "open_pool") {
             this.Screen = "pool";
@@ -266,12 +374,6 @@ class GameClient {
         } else if (action == "start_local") {
             this.EnterLocalGame();
             return;
-        } else if (action == "start_online_bot") {
-            this.EnterOnlineGame("bot");
-            return;
-        } else if (action == "start_online_pvp") {
-            this.EnterOnlineGame("pvp");
-            return;
         }
 
         if (this.Screen != "game") { return; }
@@ -307,12 +409,50 @@ class GameClient {
         for (var i = 0; i < msgs.Length; i += 1) {
             var m = msgs[i];
             var t = json.GetOrDefault(m, "type", "") as string;
-            if (t == "state_sync") {
+            if (t == "hello_ok") {
+                var pid = json.GetOrDefault(m, "playerId", this.Net.PlayerId) as string;
+                this.Net.StatusText = "已连接服务器 (" + pid + ")";
+            } else if (t == "room_list") {
+                this.LobbyRooms.SetLength(0);
+                var arr = json.GetOrDefault(m, "rooms", []) as Array;
+                for (var r = 0; r < arr.Length; r += 1) {
+                    this.LobbyRooms.Add(arr[r] as object);
+                }
+            } else if (t == "room_created") {
+                var rm = json.GetOrDefault(m, "room", object()) as object;
+                this.WaitingRoomId = json.GetOrDefault(rm, "id", -1) as number;
+                this.WaitingRoomName = json.GetOrDefault(rm, "name", "对局房") as string;
+                this.Screen = "online";
+                this.NoticeText = "房间 #" + text.FormatInt(this.WaitingRoomId) + " 创建成功，等待其他玩家加入...";
+            } else if (t == "room_started") {
+                this.WaitingRoomId = -1;
+                this.WaitingRoomName = "";
+                this.Screen = "game";
+                this.Replaying = false;
+                this.NoticeText = "";
+            } else if (t == "left_room") {
+                this.WaitingRoomId = -1;
+                this.WaitingRoomName = "";
+                this.Replaying = false;
+                if (this.Screen == "game") { this.Screen = "online"; }
+            } else if (t == "opponent_left") {
+                this.WaitingRoomId = -1;
+                this.WaitingRoomName = "";
+                this.Replaying = false;
+                this.Screen = "online";
+                this.NoticeText = json.GetOrDefault(m, "message", "对手已离开房间") as string;
+                this.Net.RequestRoomList();
+            } else if (t == "disconnected") {
+                this.WaitingRoomId = -1;
+                this.WaitingRoomName = "";
+                this.LobbyRooms.SetLength(0);
+                this.Replaying = false;
+                this.Screen = "online";
+                this.NoticeText = json.GetOrDefault(m, "message", "与服务器断开连接") as string;
+            } else if (t == "state_sync") {
                 this.ApplyStateSync(m);
             } else if (t == "battle_report") {
                 this.StartBattleReplay(json.GetOrDefault(m, "report", object()) as object);
-            } else if (t == "waiting_pvp") {
-                this.NoticeText = json.GetOrDefault(m, "text", "等待对手...") as string;
             } else if (t == "error") {
                 this.NoticeText = json.GetOrDefault(m, "message", "操作无效") as string;
             }
@@ -368,6 +508,11 @@ class GameClient {
             this.Screen,
             this.SelectedPackIds,
             this.PoolSeriesFilter,
+            this.Net.Connected && !this.Net.LocalFallback,
+            this.LobbyRooms,
+            this.WaitingRoomId,
+            this.WaitingRoomName,
+            this.CustomPool.Length,
             this.Round, this.Intensity, this.Net.StatusText,
             this.MyStamina, this.MyMaxStamina, this.MyFirepower, this.MyDiamonds,
             this.OppName, this.OppStamina, this.OppMaxStamina, this.OppFirepower,
@@ -390,27 +535,42 @@ class GameClient {
 
 def main() {
     var args = os.Args();
-    var capture = args.Length >= 2 && (args[0] == "capture" || args[0] == "capture_battle" || args[0] == "capture_menu" || args[0] == "capture_pool");
+    var capture = args.Length >= 2 && (
+        args[0] == "capture" || args[0] == "capture_battle" ||
+        args[0] == "capture_menu" || args[0] == "capture_pool" ||
+        args[0] == "capture_online"
+    );
     var captureBattle = args.Length >= 2 && args[0] == "capture_battle";
     var captureMenu = args.Length >= 2 && args[0] == "capture_menu";
     var capturePool = args.Length >= 2 && args[0] == "capture_pool";
+    var captureOnline = args.Length >= 2 && args[0] == "capture_online";
     var mode = "menu";
-    var host = "127.0.0.1";
-    var port = 19527;
     if (!capture && args.Length >= 1) { mode = args[0]; }
-    if (!capture && args.Length >= 2) { host = args[1]; }
+
+    var capW = 1360;
+    var capH = 820;
+    if (capture && args.Length >= 4) {
+        try {
+            capW = json.Parse(args[2]) as number;
+            capH = json.Parse(args[3]) as number;
+        } catch (err) {}
+    }
 
     var app = rk.Application(1360, 820, "ArtificialCard | AI娘 3D 卡牌对战", "d3d11", capture);
     var startMode = mode;
     if (captureMenu || capturePool) { startMode = "menu"; }
+    else if (captureOnline) { startMode = "online"; }
     else if (capture) { startMode = "local"; }
-    var client = GameClient(app, startMode, host, port);
+    var client = GameClient(app, startMode);
     try {
         if (capture) {
             client.Update(0.016);
             if (capturePool) {
                 client.HandleAction("open_pool", 0);
                 for (var f = 0; f < 5; f += 1) { client.Update(0.03); }
+            } else if (captureOnline) {
+                client.ConnectOrUpdateServer();
+                for (var f = 0; f < 10; f += 1) { client.Update(0.03); }
             } else if (captureMenu) {
                 for (var f = 0; f < 10; f += 1) { client.Update(0.03); }
             } else if (captureBattle) {
@@ -419,7 +579,6 @@ def main() {
                 client.HandleAction("pick", 0);
                 client.Update(0.016);
                 client.HandleAction("ready", 0);
-                // Advance into mid-turn after a couple cards have been played from hand!
                 for (var f = 0; f < 75; f += 1) {
                     client.Update(0.04);
                 }
@@ -429,7 +588,7 @@ def main() {
                     client.Update(0.03);
                 }
             }
-            var target = render.RenderTarget.Create(app.Device, 1360, 820);
+            var target = render.RenderTarget.Create(app.Device, capW, capH);
             client.RenderFrame(target);
             target.ReadImage().SavePng(args[1]);
             target.Dispose();

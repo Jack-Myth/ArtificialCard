@@ -1,6 +1,6 @@
 {
   "initialStamina": 50,
-  "initialRoundHp": 30,
+  "initialRoundHp": 45,
   "maxDeckSize": 16,
   "initialCompute": 4,
   "computePerTurn": 1,

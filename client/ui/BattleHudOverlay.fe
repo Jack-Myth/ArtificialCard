@@ -26,67 +26,83 @@ export class BattleHudOverlay {
     }
 
     private def DrawBar(
-        canvas: render.Canvas2D, font: render.Font,
+        ctx: core.UiContext,
         x: number, y: number, w: number, h: number,
         ratio: number, fillCol: Array<number>, label: string
     ) {
+        var canvas = ctx.Canvas;
+        var font = ctx.Font;
         var r = math.Clamp(ratio, 0, 1);
-        canvas.FillRoundedRect(x, y, w, h, 5, [0.08, 0.10, 0.15, 0.92]);
+        var rad = ctx.Px(6);
+        canvas.FillRoundedRect(x, y, w, h, rad, [0.08, 0.10, 0.15, 0.92]);
         if (r > 0.005) {
-            var fw = math.Max(8, w * r);
-            canvas.FillRoundedRect(x, y, fw, h, 5, fillCol);
+            var fw = math.Max(ctx.Px(10), w * r);
+            canvas.FillRoundedRect(x, y, fw, h, rad, fillCol);
         }
-        canvas.StrokeRoundedRect(x, y, w, h, 5, [0.35, 0.44, 0.56, 0.65], 1.0);
-        canvas.DrawText(font, label, x + 8, y + 2, 13, [0.97, 0.99, 1.0, 1]);
+        canvas.StrokeRoundedRect(x, y, w, h, rad, [0.35, 0.44, 0.56, 0.65], ctx.StrokeWidth(1.0));
+        var fs = ctx.Px(15);
+        var m = font.MeasureText(label, fs);
+        canvas.DrawText(font, label, x + ctx.Px(9), y + (h - m.Height) * 0.5, fs, [0.97, 0.99, 1.0, 1]);
     }
 
     private def DrawComputeDots(
-        canvas: render.Canvas2D, font: render.Font,
+        ctx: core.UiContext,
         x: number, y: number, cur: number, maxVal: number,
         litCol: Array<number>, dimCol: Array<number>
     ) {
-        canvas.DrawText(font, "算力 " + text.FormatInt(cur) + "/" + text.FormatInt(maxVal), x, y - 1, 13, [0.86, 0.92, 0.98, 1]);
-        var startX = x + 76;
+        var canvas = ctx.Canvas;
+        var font = ctx.Font;
+        var fs = ctx.Px(15);
+        var lbl = "算力 " + text.FormatInt(cur) + "/" + text.FormatInt(maxVal);
+        var m = font.MeasureText(lbl, fs);
+        canvas.DrawText(font, lbl, x, y, fs, [0.88, 0.94, 1.0, 1]);
+        var startX = x + math.Max(ctx.Px(88), m.Width + ctx.Px(12));
         var count = math.Min(12, math.Max(1, maxVal));
+        var step = ctx.Px(17.5);
+        var radLit = ctx.Px(6.0);
+        var radDim = ctx.Px(5.4);
+        var cy = y + m.Height * 0.5;
         for (var i = 0; i < count; i += 1) {
-            var cx = startX + i * 16;
-            var cy = y + 7;
+            var cx = startX + i * step;
             if (i < cur) {
-                canvas.FillCircle(cx, cy, 5.5, litCol);
-                canvas.StrokeCircle(cx, cy, 5.5, [1, 1, 1, 0.85], 1.0);
+                canvas.FillCircle(cx, cy, radLit, litCol);
+                canvas.StrokeCircle(cx, cy, radLit, [1, 1, 1, 0.85], ctx.StrokeWidth(1.0));
             } else {
-                canvas.FillCircle(cx, cy, 5.0, [0.09, 0.11, 0.16, 0.9]);
-                canvas.StrokeCircle(cx, cy, 5.0, dimCol, 1.2);
+                canvas.FillCircle(cx, cy, radDim, [0.09, 0.11, 0.16, 0.9]);
+                canvas.StrokeCircle(cx, cy, radDim, dimCol, ctx.StrokeWidth(1.2));
             }
         }
     }
 
     private def DrawUnitCard(
-        canvas: render.Canvas2D, font: render.Font,
+        ctx: core.UiContext,
         x: number, y: number, w: number, h: number,
         title: string, isPlayer: bool, snap: object
     ) {
-        var bg = [0.13, 0.05, 0.08, 0.84];
-        var border = [0.95, 0.28, 0.36, 0.82];
+        var canvas = ctx.Canvas;
+        var font = ctx.Font;
+        var bg = [0.13, 0.05, 0.08, 0.86];
+        var border = [0.95, 0.28, 0.36, 0.85];
         var titleCol = [1.0, 0.48, 0.52, 1];
         var hpCol = [0.92, 0.24, 0.30, 0.95];
         var dotLit = [1.0, 0.56, 0.24, 1];
         var dotDim = [0.55, 0.28, 0.30, 0.75];
         if (isPlayer) {
-            bg = [0.05, 0.08, 0.14, 0.84];
-            border = [0.22, 0.78, 0.98, 0.85];
+            bg = [0.05, 0.08, 0.14, 0.86];
+            border = [0.22, 0.78, 0.98, 0.88];
             titleCol = [0.38, 0.92, 1.0, 1];
             hpCol = [0.16, 0.78, 0.52, 0.95];
             dotLit = [0.25, 0.90, 1.0, 1];
             dotDim = [0.22, 0.45, 0.58, 0.75];
         }
 
-        canvas.FillRoundedRect(x, y, w, h, 10, bg);
-        canvas.StrokeRoundedRect(x, y, w, h, 10, border, 1.6);
-        canvas.DrawText(font, title, x + 12, y + 8, 16, titleCol);
+        var pad = ctx.Px(14);
+        canvas.FillRoundedRect(x, y, w, h, ctx.Px(10), bg);
+        canvas.StrokeRoundedRect(x, y, w, h, ctx.Px(10), border, ctx.StrokeWidth(1.6));
+        canvas.DrawText(font, title, x + pad, y + ctx.Px(9), ctx.Px(18), titleCol);
 
-        var hp = 30;
-        var maxHp = 30;
+        var hp = 45;
+        var maxHp = 45;
         var shield = 0;
         var comp = 4;
         var maxComp = 4;
@@ -94,8 +110,8 @@ export class BattleHudOverlay {
         var ds = 0;
         var bn = 0;
         if (snap != null) {
-            hp = json.GetOrDefault(snap, "hp", 30) as number;
-            maxHp = json.GetOrDefault(snap, "maxHp", 30) as number;
+            hp = json.GetOrDefault(snap, "hp", 45) as number;
+            maxHp = json.GetOrDefault(snap, "maxHp", 45) as number;
             shield = json.GetOrDefault(snap, "shield", 0) as number;
             comp = json.GetOrDefault(snap, "compute", 0) as number;
             maxComp = json.GetOrDefault(snap, "maxCompute", 4) as number;
@@ -106,17 +122,17 @@ export class BattleHudOverlay {
 
         var hpRatio = 0;
         if (maxHp > 0) { hpRatio = hp / maxHp; }
-        this.DrawBar(canvas, font, x + 12, y + 34, w - 24, 21, hpRatio, hpCol,
+        this.DrawBar(ctx, x + pad, y + ctx.Px(38), w - pad * 2, ctx.Px(25), hpRatio, hpCol,
             "HP  " + text.FormatInt(hp) + " / " + text.FormatInt(maxHp));
 
         var shRatio = math.Min(1.0, shield / 20.0);
-        this.DrawBar(canvas, font, x + 12, y + 61, w - 24, 19, shRatio, [0.22, 0.62, 0.96, 0.92],
+        this.DrawBar(ctx, x + pad, y + ctx.Px(69), w - pad * 2, ctx.Px(22), shRatio, [0.22, 0.62, 0.96, 0.92],
             "护盾  " + text.FormatInt(shield));
 
-        this.DrawComputeDots(canvas, font, x + 12, y + 88, comp, maxComp, dotLit, dotDim);
+        this.DrawComputeDots(ctx, x + pad, y + ctx.Px(100), comp, maxComp, dotLit, dotDim);
 
         var piles = "牌堆 " + text.FormatInt(dk) + "   |   弃牌 " + text.FormatInt(ds) + "   |   除外 " + text.FormatInt(bn);
-        canvas.DrawText(font, piles, x + 12, y + 112, 12, [0.72, 0.80, 0.88, 1]);
+        canvas.DrawText(font, piles, x + pad, y + ctx.Px(129), ctx.Px(14), [0.76, 0.84, 0.92, 1]);
     }
 
     def Draw(
@@ -138,62 +154,69 @@ export class BattleHudOverlay {
         var top = bounds.Y;
         var right = bounds.Right();
         var bottom = bounds.Bottom();
+        var margin = ctx.Px(16);
 
         // 1. Bottom-Left: Player HP Bar + Shield Bar + Compute Dots + Piles (clear of right-side Effect Zone!)
-        var cardW = 286;
-        var cardH = 136;
-        var pX = left + 16;
-        var pY = bottom - cardH - 16;
-        this.DrawUnitCard(c, f, pX, pY, cardW, cardH, "我方架构师", true, curP0);
+        var cardW = ctx.Px(326);
+        var cardH = ctx.Px(158);
+        var pX = left + margin;
+        var pY = bottom - cardH - margin;
+        this.DrawUnitCard(ctx, pX, pY, cardW, cardH, "我方架构师", true, curP0);
 
         // Compact hand chips right above Player card on Bottom-Left
         if (curP0 != null) {
             var handArr = json.GetOrDefault(curP0, "hand", []) as Array;
             if (handArr.Length > 0) {
-                var chipY = pY - 30;
+                var chipH = ctx.Px(28);
+                var chipFs = ctx.Px(14);
+                var chipY = pY - chipH - ctx.Px(8);
                 var chipX = pX;
+                var maxChipRight = right - ctx.Px(360);
                 for (var i = 0; i < handArr.Length && i < 6; i += 1) {
                     var hc = registry.Get(handArr[i] as string);
                     if (hc == null) { continue; }
                     var label = "[" + types.RarityLabel(hc.Rarity) + "]" + hc.Name + " " + text.FormatInt(hc.Cost) + "费";
-                    var m = f.MeasureText(label, 12);
-                    var cw = m.Width + 14;
-                    if (chipX + cw > right - 340) { break; }
+                    var m = f.MeasureText(label, chipFs);
+                    var cw = m.Width + ctx.Px(16);
+                    if (chipX + cw > maxChipRight) { break; }
                     var rc = this.RarityRgba(hc.Rarity);
-                    c.FillRoundedRect(chipX, chipY, cw, 24, 5, [0.06, 0.09, 0.14, 0.88]);
-                    c.StrokeRoundedRect(chipX, chipY, cw, 24, 5, rc, 1.2);
-                    c.DrawText(f, label, chipX + 7, chipY + 4, 12, rc);
-                    chipX += cw + 6;
+                    c.FillRoundedRect(chipX, chipY, cw, chipH, ctx.Px(6), [0.06, 0.09, 0.14, 0.90]);
+                    c.StrokeRoundedRect(chipX, chipY, cw, chipH, ctx.Px(6), rc, ctx.StrokeWidth(1.3));
+                    c.DrawText(f, label, chipX + ctx.Px(8), chipY + (chipH - m.Height) * 0.5, chipFs, rc);
+                    chipX += cw + ctx.Px(7);
                 }
             }
         }
 
         // 2. Top-Right: Enemy HP Bar + Shield Bar + Compute Dots + Piles (clear of left-side Enemy Effect Zone!)
-        var eX = right - cardW - 16;
-        var eY = top + 16;
-        this.DrawUnitCard(c, f, eX, eY, cardW, cardH, oppName, false, curP1);
+        var eX = right - cardW - margin;
+        var eY = top + margin;
+        this.DrawUnitCard(ctx, eX, eY, cardW, cardH, oppName, false, curP1);
 
         // 3. Top-Left: Compact semi-transparent live battle log (last 6 lines)
         var logCount = math.Min(6, replayLog.Length);
         if (logCount > 0) {
-            var logW = 310;
-            var logH = 28 + logCount * 20;
-            c.FillRoundedRect(left + 16, top + 16, logW, logH, 8, [0.04, 0.06, 0.10, 0.72]);
-            c.StrokeRoundedRect(left + 16, top + 16, logW, logH, 8, [0.28, 0.36, 0.48, 0.55], 1.0);
-            c.DrawText(f, "实时战报", left + 26, top + 22, 13, [0.42, 0.88, 1.0, 1]);
+            var logW = ctx.Px(380);
+            var lineH = ctx.Px(22);
+            var logH = ctx.Px(36) + logCount * lineH;
+            c.FillRoundedRect(left + margin, top + margin, logW, logH, ctx.Px(9), [0.04, 0.06, 0.10, 0.76]);
+            c.StrokeRoundedRect(left + margin, top + margin, logW, logH, ctx.Px(9), [0.28, 0.36, 0.48, 0.58], ctx.StrokeWidth(1.0));
+            c.DrawText(f, "实时战报", left + margin + ctx.Px(12), top + margin + ctx.Px(7), ctx.Px(15), [0.42, 0.88, 1.0, 1]);
             var start = replayLog.Length - logCount;
+            var logFs = ctx.Px(14);
             for (var i = 0; i < logCount; i += 1) {
-                c.DrawText(f, replayLog[start + i], left + 26, top + 42 + i * 20, 12, [0.90, 0.94, 0.98, 0.95]);
+                c.DrawText(f, replayLog[start + i], left + margin + ctx.Px(12), top + margin + ctx.Px(30) + i * lineH, logFs, [0.92, 0.96, 1.0, 0.96]);
             }
         }
 
         // 4. Bottom-Right: Floating Speed & Skip Animation buttons directly inside the game viewport!
-        var btnH = 40;
-        var skipW = 148;
-        var spdW = 136;
-        var skipX = right - skipW - 18;
-        var skipY = bottom - btnH - 18;
-        var spdX = skipX - spdW - 10;
+        var btnH = ctx.Px(46);
+        var skipW = ctx.Px(168);
+        var spdW = ctx.Px(156);
+        var btnMargin = ctx.Px(18);
+        var skipX = right - skipW - btnMargin;
+        var skipY = bottom - btnH - btnMargin;
+        var spdX = skipX - spdW - ctx.Px(12);
         var spdY = skipY;
 
         this.SpeedBtnRect = core.Rect(spdX, spdY, spdW, btnH);
@@ -201,20 +224,24 @@ export class BattleHudOverlay {
 
         var spdHover = this.SpeedBtnRect.Contains(pointerX, pointerY);
         var skipHover = this.SkipBtnRect.Contains(pointerX, pointerY);
+        var btnFs = ctx.Px(16);
 
-        var spdBg = [0.10, 0.14, 0.22, 0.88];
-        if (spdHover) { spdBg = [0.16, 0.23, 0.34, 0.95]; }
-        c.FillRoundedRect(spdX, spdY, spdW, btnH, 8, spdBg);
-        c.StrokeRoundedRect(spdX, spdY, spdW, btnH, 8, [0.36, 0.62, 0.85, 0.85], 1.4);
+        var spdBg = [0.10, 0.14, 0.22, 0.90];
+        if (spdHover) { spdBg = [0.16, 0.23, 0.34, 0.96]; }
+        c.FillRoundedRect(spdX, spdY, spdW, btnH, ctx.Px(9), spdBg);
+        c.StrokeRoundedRect(spdX, spdY, spdW, btnH, ctx.Px(9), [0.36, 0.62, 0.85, 0.88], ctx.StrokeWidth(1.5));
         var spdText = "速度: 1x [F]";
         if (replaySpeed < 0.35) { spdText = "速度: 2x [F]"; }
-        c.DrawText(f, spdText, spdX + 20, spdY + 11, 14, [0.94, 0.97, 1.0, 1]);
+        var spdM = f.MeasureText(spdText, btnFs);
+        c.DrawText(f, spdText, spdX + (spdW - spdM.Width) * 0.5, spdY + (btnH - spdM.Height) * 0.5, btnFs, [0.95, 0.98, 1.0, 1]);
 
         var skipBg = [0.14, 0.60, 0.76, 0.92];
         if (skipHover) { skipBg = [0.22, 0.78, 0.92, 0.98]; }
-        c.FillRoundedRect(skipX, skipY, skipW, btnH, 8, skipBg);
-        c.StrokeRoundedRect(skipX, skipY, skipW, btnH, 8, [0.55, 0.95, 1.0, 1], 1.5);
-        c.DrawText(f, "跳过动画 [S]", skipX + 24, skipY + 11, 14, [0.05, 0.08, 0.12, 1]);
+        c.FillRoundedRect(skipX, skipY, skipW, btnH, ctx.Px(9), skipBg);
+        c.StrokeRoundedRect(skipX, skipY, skipW, btnH, ctx.Px(9), [0.55, 0.95, 1.0, 1], ctx.StrokeWidth(1.5));
+        var skipText = "跳过动画 [S]";
+        var skipM = f.MeasureText(skipText, btnFs);
+        c.DrawText(f, skipText, skipX + (skipW - skipM.Width) * 0.5, skipY + (btnH - skipM.Height) * 0.5, btnFs, [0.05, 0.08, 0.12, 1]);
     }
 
     def HitTestClick(px: number, py: number): string {

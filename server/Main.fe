@@ -10,16 +10,26 @@ import matchMod from "../shared/MatchState";
 
 class ClientConn {
     var Id = 0;
+    var PlayerId = "";
+    var Pool: Array<string> = [];
     var Sock: network.Socket;
     var Framing: proto.LineFraming;
     var RoomId = -1;
     var Side = -1;
     var Alive = true;
 
-    def ClientConn(id: number, sock: network.Socket) {
+    def ClientConn(id: number, sock: network.Socket, defaultPool: Array<string>) {
         this.Id = id;
+        this.PlayerId = "架构师#" + text.FormatInt(id);
         this.Sock = sock;
         this.Framing = proto.LineFraming();
+        this.SetPool(defaultPool);
+    }
+
+    def SetPool(src: Array<string>) {
+        var copy: Array<string> = [];
+        for (var i = 0; i < src.Length; i += 1) { copy.Add(src[i]); }
+        this.Pool = copy;
     }
 
     def Send(msg: object) {
@@ -35,23 +45,59 @@ class ClientConn {
 
 class GameRoom {
     var Id = 0;
-    var IsBot = true;
+    var Name = "";
+    var HostName = "";
+    var GuestName = "";
+    var Status = "waiting"; // "waiting" | "playing" | "finished"
+    var IsBot = false;
     var Match: matchMod.MatchState;
     var Clients: Array<ClientConn> = [];
+    var Pool0: Array<string> = [];
+    var Pool1: Array<string> = [];
 
-    def GameRoom(id: number, registry: reg.CardRegistry, isBot: bool) {
+    def GameRoom(id: number, name: string, hostName: string, registry: reg.CardRegistry, isBot: bool) {
         this.Id = id;
+        this.Name = name;
+        this.HostName = hostName;
         this.IsBot = isBot;
+        if (isBot) {
+            this.GuestName = "AI 架构师";
+            this.Status = "playing";
+        }
         this.Match = matchMod.MatchState(registry);
     }
 
+    def ToSummary(): object {
+        var count = this.Clients.Length;
+        var maxP = 2;
+        if (this.IsBot) { maxP = 1; }
+        return {
+            id: this.Id,
+            name: this.Name,
+            hostName: this.HostName,
+            guestName: this.GuestName,
+            status: this.Status,
+            isBot: this.IsBot,
+            players: count,
+            maxPlayers: maxP
+        };
+    }
+
     def SyncAll() {
+        if (this.Match.Phase == "gameover") {
+            this.Status = "finished";
+        }
         for (var i = 0; i < this.Clients.Length; i += 1) {
             var c = this.Clients[i];
             if (c.Alive && c.Side >= 0) {
-                c.Send(this.Match.BuildSyncMessage(c.Side));
+                var sync = this.Match.BuildSyncMessage(c.Side);
+                this.SendWithRoomId(c, sync);
             }
         }
+    }
+
+    private def SendWithRoomId(c: ClientConn, msg: object) {
+        c.Send(msg);
     }
 
     def Broadcast(msg: object) {
@@ -66,9 +112,6 @@ class CardServer {
     var DefaultPool: Array<string> = [];
     var Clients: Array<ClientConn> = [];
     var Rooms: Array<GameRoom> = [];
-    var WaitingPvp: ClientConn;
-    var WaitingPvpPool: Array<string> = [];
-    var WaitingPvpName = "玩家 A";
     private var nextClientId = 1;
     private var nextRoomId = 1;
 
@@ -85,71 +128,204 @@ class CardServer {
         return null;
     }
 
-    private def ExtractPool(msg: object): Array<string> {
+    private def FindRoomIndex(roomId: number): number {
+        for (var i = 0; i < this.Rooms.Length; i += 1) {
+            if (this.Rooms[i].Id == roomId) { return i; }
+        }
+        return -1;
+    }
+
+    private def ExtractPool(msg: object, fallback: Array<string>): Array<string> {
         var raw = json.GetOrDefault(msg, "pool", []) as Array;
-        if (raw.Length >= 6) {
+        if (raw.Length >= 4) {
             var arr: Array<string> = [];
             for (var i = 0; i < raw.Length; i += 1) { arr.Add(raw[i] as string); }
             return arr;
         }
         var copy: Array<string> = [];
-        for (var i = 0; i < this.DefaultPool.Length; i += 1) { copy.Add(this.DefaultPool[i]); }
+        for (var i = 0; i < fallback.Length; i += 1) { copy.Add(fallback[i]); }
         return copy;
     }
 
-    private def HandleMessage(c: ClientConn, msg: object) {
+    private def BuildRoomListMessage(): object {
+        var list: Array<object> = [];
+        for (var i = 0; i < this.Rooms.Length; i += 1) {
+            var r = this.Rooms[i];
+            if (!r.IsBot) {
+                list.Add(r.ToSummary());
+            }
+        }
+        return { type: "room_list", rooms: list };
+    }
+
+    private def BroadcastRoomListToLobby() {
+        var msg = this.BuildRoomListMessage();
+        for (var i = 0; i < this.Clients.Length; i += 1) {
+            var cl = this.Clients[i];
+            if (cl.Alive && cl.RoomId < 0) {
+                cl.Send(msg);
+            }
+        }
+    }
+
+    private def RemoveClientFromRoom(c: ClientConn, notifyOthers: bool) {
+        if (c.RoomId < 0) { return; }
+        var rIdx = this.FindRoomIndex(c.RoomId);
+        c.RoomId = -1;
+        c.Side = -1;
+        if (rIdx < 0) { return; }
+
+        var room = this.Rooms[rIdx];
+        for (var i = room.Clients.Length - 1; i >= 0; i -= 1) {
+            if (room.Clients[i].Id == c.Id) {
+                room.Clients.RemoveAt(i);
+            }
+        }
+
+        if (room.Status == "waiting" || room.Clients.Length == 0) {
+            // Dissolve empty or cancelled waiting room
+            this.Rooms.RemoveAt(rIdx);
+            stdio.Console.PrintLine("[Server] Room #" + text.FormatInt(room.Id) + " closed.");
+        } else if (notifyOthers) {
+            // Opponent left mid-match: notify remaining player and return them to lobby
+            for (var i = 0; i < room.Clients.Length; i += 1) {
+                var other = room.Clients[i];
+                other.RoomId = -1;
+                other.Side = -1;
+                if (other.Alive) {
+                    other.Send({ type: "opponent_left", message: "对手 [" + c.PlayerId + "] 已离开房间，已返回大厅。" });
+                }
+            }
+            this.Rooms.RemoveAt(rIdx);
+            stdio.Console.PrintLine("[Server] Room #" + text.FormatInt(room.Id) + " ended (player left).");
+        }
+        this.BroadcastRoomListToLobby();
+    }
+
+    private def ApplyIdentity(c: ClientConn, msg: object) {
+        var pid = json.GetOrDefault(msg, "playerId", "") as string;
+        if (pid == "") { pid = json.GetOrDefault(msg, "name", "") as string; }
+        if (pid != "") { c.PlayerId = pid; }
+        var raw = json.GetOrDefault(msg, "pool", []) as Array;
+        if (raw.Length >= 4) {
+            c.SetPool(this.ExtractPool(msg, c.Pool));
+        }
+    }
+
+    private def HandleMessage(c: ClientConn, msg: object): void {
         var msgType = json.GetOrDefault(msg, "type", "") as string;
 
-        if (msgType == "join") {
-            var mode = json.GetOrDefault(msg, "mode", "bot") as string;
-            var name = json.GetOrDefault(msg, "name", "架构师") as string;
-            var pool = this.ExtractPool(msg);
+        if (msgType == "hello") {
+            this.ApplyIdentity(c, msg);
+            stdio.Console.PrintLine("[Server] Client #" + text.FormatInt(c.Id) + " identified as [" + c.PlayerId + "]");
+            c.Send({ type: "hello_ok", clientId: c.Id, playerId: c.PlayerId });
+            c.Send(this.BuildRoomListMessage());
+            return;
+        }
 
-            if (mode == "pvp") {
-                if (this.WaitingPvp != null && this.WaitingPvp.Alive && this.WaitingPvp.Id != c.Id) {
-                    var room = GameRoom(this.nextRoomId, this.Registry, false);
-                    this.nextRoomId += 1;
-                    var p0 = this.WaitingPvp;
-                    this.WaitingPvp = null;
-                    p0.RoomId = room.Id;
-                    p0.Side = 0;
-                    c.RoomId = room.Id;
-                    c.Side = 1;
-                    room.Clients.Add(p0);
-                    room.Clients.Add(c);
-                    room.Match.Players[0].Name = this.WaitingPvpName;
-                    room.Match.Players[1].Name = name;
-                    room.Match.SetPlayerPool(0, this.WaitingPvpPool);
-                    room.Match.SetPlayerPool(1, pool);
-                    this.Rooms.Add(room);
-                    stdio.Console.PrintLine("[Server] PVP Room #" + text.FormatInt(room.Id) + " started.");
-                    room.SyncAll();
-                } else {
-                    this.WaitingPvp = c;
-                    this.WaitingPvpPool = pool;
-                    this.WaitingPvpName = name;
-                    c.Send({ type: "waiting_pvp", text: "正在等待另一位架构师加入 PVP 房间..." });
-                }
-            } else {
-                var room = GameRoom(this.nextRoomId, this.Registry, true);
-                this.nextRoomId += 1;
-                c.RoomId = room.Id;
-                c.Side = 0;
-                room.Clients.Add(c);
-                room.Match.Players[0].Name = name;
-                room.Match.Players[1].Name = "AI 架构师";
-                room.Match.SetPlayerPool(0, pool);
-                room.Match.SetPlayerPool(1, this.DefaultPool);
-                this.Rooms.Add(room);
-                stdio.Console.PrintLine("[Server] Bot Room #" + text.FormatInt(room.Id) + " started.");
-                room.SyncAll();
+        if (msgType == "list_rooms") {
+            c.Send(this.BuildRoomListMessage());
+            return;
+        }
+
+        if (msgType == "create_room") {
+            this.ApplyIdentity(c, msg);
+            this.RemoveClientFromRoom(c, true);
+
+            var isBot = json.GetOrDefault(msg, "isBot", false) as bool;
+            var rName = json.GetOrDefault(msg, "roomName", "") as string;
+            if (rName == "") {
+                if (isBot) { rName = c.PlayerId + " 的 AI 陪练房"; }
+                else { rName = c.PlayerId + " 的对局房"; }
             }
+
+            var room = GameRoom(this.nextRoomId, rName, c.PlayerId, this.Registry, isBot);
+            this.nextRoomId += 1;
+            c.RoomId = room.Id;
+            c.Side = 0;
+            room.Clients.Add(c);
+            room.Pool0 = this.ExtractPool(msg, c.Pool);
+            this.Rooms.Add(room);
+
+            if (isBot) {
+                room.Pool1 = this.DefaultPool;
+                room.Match.Players[0].Name = c.PlayerId;
+                room.Match.Players[1].Name = "AI 架构师";
+                room.Match.SetPlayerPool(0, room.Pool0);
+                room.Match.SetPlayerPool(1, room.Pool1);
+                stdio.Console.PrintLine("[Server] Bot Room #" + text.FormatInt(room.Id) + " created by " + c.PlayerId);
+                c.Send({ type: "room_started", room: room.ToSummary() });
+                room.SyncAll();
+            } else {
+                stdio.Console.PrintLine("[Server] PVP Room #" + text.FormatInt(room.Id) + " (" + room.Name + ") created by " + c.PlayerId);
+                c.Send({ type: "room_created", room: room.ToSummary() });
+                this.BroadcastRoomListToLobby();
+            }
+            return;
+        }
+
+        if (msgType == "join_room") {
+            this.ApplyIdentity(c, msg);
+            var targetId = json.GetOrDefault(msg, "roomId", -1) as number;
+            var room = this.FindRoom(targetId);
+            if (room == null) {
+                c.Send({ type: "error", message: "房间不存在或已关闭，请刷新房间列表！" });
+                c.Send(this.BuildRoomListMessage());
+                return;
+            }
+            if (room.IsBot || room.Status != "waiting" || room.Clients.Length >= 2) {
+                c.Send({ type: "error", message: "该房间已满或正在对局中！" });
+                c.Send(this.BuildRoomListMessage());
+                return;
+            }
+            if (room.Clients.Length > 0 && room.Clients[0].Id == c.Id) {
+                c.Send({ type: "error", message: "你已经在这个房间里啦！" });
+                return;
+            }
+
+            this.RemoveClientFromRoom(c, true);
+            c.RoomId = room.Id;
+            c.Side = 1;
+            room.Clients.Add(c);
+            room.GuestName = c.PlayerId;
+            room.Status = "playing";
+            room.Pool1 = this.ExtractPool(msg, c.Pool);
+
+            room.Match = matchMod.MatchState(this.Registry);
+            room.Match.Players[0].Name = room.HostName;
+            room.Match.Players[1].Name = room.GuestName;
+            room.Match.SetPlayerPool(0, room.Pool0);
+            room.Match.SetPlayerPool(1, room.Pool1);
+
+            stdio.Console.PrintLine("[Server] PVP Room #" + text.FormatInt(room.Id) + " started: " + room.HostName + " vs " + room.GuestName);
+            room.Broadcast({ type: "room_started", room: room.ToSummary() });
+            room.SyncAll();
+            this.BroadcastRoomListToLobby();
+            return;
+        }
+
+        if (msgType == "leave_room") {
+            this.RemoveClientFromRoom(c, true);
+            c.Send({ type: "left_room" });
+            c.Send(this.BuildRoomListMessage());
+            return;
+        }
+
+        // Legacy compatibility for direct join if ever called
+        if (msgType == "join") {
+            this.ApplyIdentity(c, msg);
+            var mode = json.GetOrDefault(msg, "mode", "bot") as string;
+            this.HandleMessage(c, { type: "create_room", isBot: mode != "pvp", playerId: c.PlayerId, pool: c.Pool });
             return;
         }
 
         var room = this.FindRoom(c.RoomId);
         if (room == null || c.Side < 0) {
             c.Send({ type: "error", message: "尚未加入对局房间" });
+            return;
+        }
+        if (room.Status == "waiting") {
+            c.Send({ type: "error", message: "请等待另一位玩家加入房间后再操作！" });
             return;
         }
 
@@ -190,9 +366,12 @@ class CardServer {
                 room.SyncAll();
             }
         } else if (msgType == "rematch") {
+            room.Status = "playing";
             room.Match = matchMod.MatchState(this.Registry);
-            room.Match.SetPlayerPool(0, this.DefaultPool);
-            room.Match.SetPlayerPool(1, this.DefaultPool);
+            room.Match.Players[0].Name = room.HostName;
+            room.Match.Players[1].Name = room.GuestName;
+            room.Match.SetPlayerPool(0, room.Pool0);
+            room.Match.SetPlayerPool(1, room.Pool1);
             room.SyncAll();
         }
     }
@@ -200,14 +379,14 @@ class CardServer {
     def Run(host: string, port: number) {
         var listener = network.CreateTcp("ipv4");
         network.Bind(listener, host, port);
-        network.Listen(listener, 16);
-        stdio.Console.PrintLine("[ArtificialCard Server] Listening on " + host + ":" + text.FormatInt(port));
+        network.Listen(listener, 32);
+        stdio.Console.PrintLine("[ArtificialCard Server] Running persistent lobby backend on " + host + ":" + text.FormatInt(port));
         stdio.Console.PrintLine("[ArtificialCard Server] Loaded " + text.FormatInt(this.Registry.Cards.Length) + " cards.");
 
         while (true) {
             var incoming = network.Accept(listener);
             while (incoming != null) {
-                var conn = ClientConn(this.nextClientId, incoming);
+                var conn = ClientConn(this.nextClientId, incoming, this.DefaultPool);
                 this.nextClientId += 1;
                 this.Clients.Add(conn);
                 stdio.Console.PrintLine("[Server] Client #" + text.FormatInt(conn.Id) + " connected.");
@@ -217,6 +396,7 @@ class CardServer {
             for (var i = this.Clients.Length - 1; i >= 0; i -= 1) {
                 var c = this.Clients[i];
                 if (!c.Alive) {
+                    this.RemoveClientFromRoom(c, true);
                     network.Close(c.Sock);
                     this.Clients.RemoveAt(i);
                     continue;
@@ -226,7 +406,7 @@ class CardServer {
                     if (chunk != null) {
                         if (chunk.Length == 0) {
                             c.Alive = false;
-                            stdio.Console.PrintLine("[Server] Client #" + text.FormatInt(c.Id) + " disconnected.");
+                            stdio.Console.PrintLine("[Server] Client #" + text.FormatInt(c.Id) + " (" + c.PlayerId + ") disconnected.");
                         } else {
                             c.Framing.Append(chunk.ToString());
                             var msgs = c.Framing.PopMessages();
@@ -246,10 +426,20 @@ class CardServer {
 }
 
 def main() {
-    var args = os.Args();
-    var host = "127.0.0.1";
+    var bindHost = "0.0.0.0";
     var port = 19527;
-    if (args.Length >= 1) { host = args[0]; }
+    if (stdio.IO.Exists("data/server.json")) {
+        try {
+            var cfg = json.Parse(stdio.IO.ReadAllText("data/server.json")) as object;
+            bindHost = json.GetOrDefault(cfg, "bindHost", bindHost) as string;
+            port = json.GetOrDefault(cfg, "port", port) as number;
+        } catch (err) {}
+    }
+    var args = os.Args();
+    if (args.Length >= 1 && args[0] != "") { bindHost = args[0]; }
+    if (args.Length >= 2) {
+        try { port = json.Parse(args[1]) as number; } catch (err) {}
+    }
     var server = CardServer();
-    server.Run(host, port);
+    server.Run(bindHost, port);
 }

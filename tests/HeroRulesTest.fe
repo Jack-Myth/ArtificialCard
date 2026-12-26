@@ -1,0 +1,247 @@
+import stdio;
+import text;
+import json;
+import reg from "../shared/CardRegistry";
+import matchMod from "../shared/MatchState";
+import battle from "../shared/BattleEngine";
+
+def Assert(cond: bool, msg: string) {
+    if (!cond) {
+        throw Error("ASSERT FAILED: " + msg);
+    }
+    stdio.Console.PrintLine("  [PASS] " + msg);
+}
+
+def main() {
+    var r = reg.CardRegistry();
+    r.LoadFromDataDir("data");
+    var pool = r.LoadPool("data/default_pool.json");
+
+    // 1. Test unique hero limit in MatchState (draft filtering + hard PickOffer validation)
+    stdio.Console.PrintLine("=== 1. Testing Unique Hero Limit in Draft & Deck ===");
+    var m = matchMod.MatchState(r, 101);
+    m.SetPlayerPool(0, pool);
+    m.Round = 7; // High intensity so heroes appear frequently
+    m.Players[0].Diamonds = 30;
+
+    // Manually add a hero to deck and verify PickOffer rejects duplicate
+    m.Players[0].Deck.Add("hero_chatgpt");
+    m.Players[0].PendingOffer.Add("hero_chatgpt");
+    var dupErr = m.PickOffer(0, 0);
+    Assert(dupErr != "", "PickOffer rejects duplicate hero already in deck (" + dupErr + ")");
+    m.SkipOffer(0);
+
+    // Draw 20 times and verify:
+    // (a) no single 3-card offer contains two identical heroes
+    // (b) no offer ever contains a hero already in deck
+    // (c) after bot picks, deck never has duplicate heroes
+    for (var step = 0; step < 20; step += 1) {
+        var err = m.RequestDrawOffer(0);
+        Assert(err == "", "Draw offer #" + text.FormatInt(step + 1) + " succeeded");
+        var offer = m.Players[0].PendingOffer;
+        for (var i = 0; i < offer.Length; i += 1) {
+            var cid = offer[i];
+            var c = r.Get(cid);
+            if (c != null && c.Type == "hero") {
+                for (var d = 0; d < m.Players[0].Deck.Length; d += 1) {
+                    if (m.Players[0].Deck[d] == cid) {
+                        throw Error("Offer contained duplicate hero already in deck: " + cid);
+                    }
+                }
+                for (var j = i + 1; j < offer.Length; j += 1) {
+                    if (offer[j] == cid) {
+                        throw Error("Single offer contained duplicate hero twice: " + cid);
+                    }
+                }
+            }
+        }
+        // Pick a hero if offered and room permits, else skip
+        var pickedHero = false;
+        if (m.Players[0].Deck.Length < r.Config.MaxDeckSize) {
+            for (var i = 0; i < offer.Length; i += 1) {
+                var c = r.Get(offer[i]);
+                if (c != null && c.Type == "hero") {
+                    var pe = m.PickOffer(0, i);
+                    Assert(pe == "", "Picked new unique hero: " + c.Name);
+                    pickedHero = true;
+                    break;
+                }
+            }
+        }
+        if (!pickedHero) { m.SkipOffer(0); }
+    }
+    Assert(true, "20 high-intensity draws produced zero duplicate heroes in offers or deck");
+
+    // 2. Test defeated hero is banished and never redrawn across reshuffles
+    stdio.Console.PrintLine("=== 2. Testing Hero Banish on Defeat ===");
+    var deck0: Array<string> = ["hero_perplexity", "cache_shield", "weight_patch", "cache_shield", "weight_patch"];
+    var deck1: Array<string> = ["token_burst", "token_burst", "int4_quant", "int4_quant", "backprop"];
+    var eng = battle.BattleEngine(r, 77);
+    var res = eng.RunBattle(deck0, deck1);
+
+    var deployCount = 0;
+    var defeated = false;
+    var banishedAfterDefeat = 0;
+    var redeployedAfterDefeat = false;
+    var reshuffledAfterDefeat = false;
+    for (var i = 0; i < res.Events.Length; i += 1) {
+        var ev = res.Events[i];
+        var kind = json.GetOrDefault(ev, "kind", "") as string;
+        var side = json.GetOrDefault(ev, "side", -1) as number;
+        var cid = json.GetOrDefault(ev, "cardId", "") as string;
+        if (side == 0 && kind == "deploy_hero" && cid == "hero_perplexity") {
+            deployCount += 1;
+            if (defeated) { redeployedAfterDefeat = true; }
+        }
+        if (side == 0 && kind == "hero_defeated" && cid == "hero_perplexity") {
+            defeated = true;
+            var p0 = json.GetOrDefault(ev, "p0", object()) as object;
+            banishedAfterDefeat = json.GetOrDefault(p0, "banishedCount", 0) as number;
+        }
+        if (defeated && side == 0 && kind == "reshuffle") {
+            reshuffledAfterDefeat = true;
+        }
+    }
+    Assert(deployCount == 1, "hero_perplexity deployed exactly once (count=" + text.FormatInt(deployCount) + ")");
+    Assert(defeated, "hero_perplexity was defeated during battle");
+    Assert(banishedAfterDefeat >= 1, "hero_perplexity immediately entered banished zone (banishedCount=" + text.FormatInt(banishedAfterDefeat) + ")");
+    Assert(!redeployedAfterDefeat, "hero_perplexity was NEVER redrawn or redeployed after defeat (reshuffledAfterDefeat=" + json.Stringify(reshuffledAfterDefeat) + ")");
+
+    // 3. Test BattleEngine deduplication safeguard even if caller passes duplicate heroes
+    stdio.Console.PrintLine("=== 3. Testing BattleEngine Duplicate Hero Safeguard ===");
+    var dupDeck: Array<string> = ["hero_chatgpt", "hero_chatgpt", "token_burst", "cache_shield"];
+    var eng2 = battle.BattleEngine(r, 99);
+    var res2 = eng2.RunBattle(dupDeck, deck1);
+    var cgDeploys = 0;
+    for (var i = 0; i < res2.Events.Length; i += 1) {
+        var ev = res2.Events[i];
+        if ((json.GetOrDefault(ev, "side", -1) as number) == 0 &&
+            (json.GetOrDefault(ev, "kind", "") as string) == "deploy_hero" &&
+            (json.GetOrDefault(ev, "cardId", "") as string) == "hero_chatgpt") {
+            cgDeploys += 1;
+        }
+    }
+    Assert(cgDeploys <= 1, "BattleEngine deduplicated duplicate hero_chatgpt (deploys=" + text.FormatInt(cgDeploys) + ")");
+
+    // 4. Test Pool-level unique hero limit (ExpandPacksToPool + MatchState.SetPlayerPool)
+    stdio.Console.PrintLine("=== 4. Testing Unique Hero Limit in Card Pool ===");
+    var dupPackIds: Array<string> = ["pack_core_flagship", "pack_core_flagship"];
+    var expandedPool = r.ExpandPacksToPool(dupPackIds);
+    var cntChatgpt = 0;
+    var cntClaude = 0;
+    var cntBackprop = 0;
+    for (var i = 0; i < expandedPool.Length; i += 1) {
+        if (expandedPool[i] == "hero_chatgpt") { cntChatgpt += 1; }
+        else if (expandedPool[i] == "hero_claude") { cntClaude += 1; }
+        else if (expandedPool[i] == "backprop") { cntBackprop += 1; }
+    }
+    Assert(cntChatgpt == 1, "ExpandPacksToPool keeps at most 1 hero_chatgpt across duplicate packs (count=" + text.FormatInt(cntChatgpt) + ")");
+    Assert(cntClaude == 1, "ExpandPacksToPool keeps at most 1 hero_claude across duplicate packs (count=" + text.FormatInt(cntClaude) + ")");
+    Assert(cntBackprop == 4, "ExpandPacksToPool keeps non-hero duplicates normally (backprop count=" + text.FormatInt(cntBackprop) + ")");
+
+    var mPool = matchMod.MatchState(r, 202);
+    var rawPool: Array<string> = ["hero_gemini", "hero_gemini", "hero_gemini", "token_burst", "token_burst"];
+    mPool.SetPlayerPool(0, rawPool);
+    var cntGemini = 0;
+    for (var i = 0; i < mPool.Players[0].Pool.Length; i += 1) {
+        if (mPool.Players[0].Pool[i] == "hero_gemini") { cntGemini += 1; }
+    }
+    Assert(cntGemini == 1, "MatchState.SetPlayerPool deduplicates duplicate heroes in pool (hero_gemini count=" + text.FormatInt(cntGemini) + ")");
+
+    // 5. Test Hero Draw Rate Penalty (-12.5% per hero in deck; 0% at 8 heroes)
+    stdio.Console.PrintLine("=== 5. Testing Hero Draw Rate Penalty & 8-Hero Hard Cap ===");
+    var allPacks: Array<string> = [
+        "pack_core_foundation", "pack_core_flagship", "pack_core_opensource",
+        "pack_core_singularity", "pack_agent_ide", "pack_agent_swarm"
+    ];
+    var fullPool = r.ExpandPacksToPool(allPacks);
+
+    // 5a: 8 heroes in deck -> 0 heroes ever drawn across 50 offers (150 cards)
+    var mCap = matchMod.MatchState(r, 303);
+    mCap.SetPlayerPool(0, fullPool);
+    mCap.Round = 7;
+    mCap.Players[0].Diamonds = 60;
+    var eightHeroes: Array<string> = [
+        "hero_perplexity", "hero_deepseek", "hero_kimi", "hero_qwen",
+        "hero_grok", "hero_chatgpt", "hero_claude", "hero_gemini"
+    ];
+    for (var i = 0; i < eightHeroes.Length; i += 1) {
+        mCap.Players[0].Deck.Add(eightHeroes[i]);
+    }
+    var heroesDrawnAt8 = 0;
+    for (var t = 0; t < 50; t += 1) {
+        mCap.RequestDrawOffer(0);
+        for (var k = 0; k < mCap.Players[0].PendingOffer.Length; k += 1) {
+            var c = r.Get(mCap.Players[0].PendingOffer[k]);
+            if (c != null && c.Type == "hero") { heroesDrawnAt8 += 1; }
+        }
+        mCap.SkipOffer(0);
+    }
+    Assert(heroesDrawnAt8 == 0, "With 8 heroes in deck, 0 heroes offered across 150 draws (got=" + text.FormatInt(heroesDrawnAt8) + ")");
+
+    // 5b: Statistical monotonicity: 0 heroes vs 4 heroes (-50%) vs 7 heroes (-87.5%)
+    var m0 = matchMod.MatchState(r, 401);
+    m0.SetPlayerPool(0, fullPool);
+    m0.Round = 7;
+    m0.Players[0].Diamonds = 300;
+    var drawn0 = 0;
+    for (var t = 0; t < 300; t += 1) {
+        m0.RequestDrawOffer(0);
+        for (var k = 0; k < m0.Players[0].PendingOffer.Length; k += 1) {
+            var c = r.Get(m0.Players[0].PendingOffer[k]);
+            if (c != null && c.Type == "hero") { drawn0 += 1; }
+        }
+        m0.SkipOffer(0);
+    }
+
+    var m4 = matchMod.MatchState(r, 402);
+    m4.SetPlayerPool(0, fullPool);
+    m4.Round = 7;
+    m4.Players[0].Diamonds = 300;
+    m4.Players[0].Deck.Add("hero_perplexity");
+    m4.Players[0].Deck.Add("hero_deepseek");
+    m4.Players[0].Deck.Add("hero_kimi");
+    m4.Players[0].Deck.Add("hero_qwen");
+    var drawn4 = 0;
+    for (var t = 0; t < 300; t += 1) {
+        m4.RequestDrawOffer(0);
+        for (var k = 0; k < m4.Players[0].PendingOffer.Length; k += 1) {
+            var c = r.Get(m4.Players[0].PendingOffer[k]);
+            if (c != null && c.Type == "hero") { drawn4 += 1; }
+        }
+        m4.SkipOffer(0);
+    }
+
+    var m7 = matchMod.MatchState(r, 403);
+    m7.SetPlayerPool(0, fullPool);
+    m7.Round = 7;
+    m7.Players[0].Diamonds = 300;
+    for (var i = 0; i < 7; i += 1) { m7.Players[0].Deck.Add(eightHeroes[i]); }
+    var drawn7 = 0;
+    for (var t = 0; t < 300; t += 1) {
+        m7.RequestDrawOffer(0);
+        for (var k = 0; k < m7.Players[0].PendingOffer.Length; k += 1) {
+            var c = r.Get(m7.Players[0].PendingOffer[k]);
+            if (c != null && c.Type == "hero") { drawn7 += 1; }
+        }
+        m7.SkipOffer(0);
+    }
+    Assert(drawn0 > drawn4 && drawn4 > drawn7 && drawn7 > 0,
+        "Hero draw rate drops sharply with deck hero count (0h=" + text.FormatInt(drawn0) +
+        ", 4h=" + text.FormatInt(drawn4) + ", 7h=" + text.FormatInt(drawn7) + " out of 900 slots)");
+
+    // 6. Test Player Round HP = 45
+    stdio.Console.PrintLine("=== 6. Testing Player Initial Round HP = 45 ===");
+    Assert(r.Config.InitialRoundHp == 45, "Config.InitialRoundHp is 45");
+    var engHp = battle.BattleEngine(r, 555);
+    var resHp = engHp.RunBattle(deck0, deck1);
+    var firstEv = resHp.Events[0];
+    var p0Start = json.GetOrDefault(firstEv, "p0", object()) as object;
+    var p1Start = json.GetOrDefault(firstEv, "p1", object()) as object;
+    Assert((json.GetOrDefault(p0Start, "hp", 0) as number) == 45 && (json.GetOrDefault(p0Start, "maxHp", 0) as number) == 45,
+        "P0 starts battle with 45/45 HP");
+    Assert((json.GetOrDefault(p1Start, "hp", 0) as number) == 45 && (json.GetOrDefault(p1Start, "maxHp", 0) as number) == 45,
+        "P1 starts battle with 45/45 HP");
+
+    stdio.Console.PrintLine("ALL HERO RULE TESTS PASSED!");
+}

@@ -10,6 +10,7 @@ import stdio;
 import text;
 import time;
 import json;
+import collections;
 import types from "../../shared/Types";
 import reg from "../../shared/CardRegistry";
 import menuView from "./MainMenuView";
@@ -27,6 +28,8 @@ export class GameUI {
     private var target: render.RenderTarget;
     private var texture: render.Texture;
     private var theme: core.Theme;
+    private var cardArtCache: collections.Map<string, render.Texture>;
+    private var cardArtMissing: collections.Map<string, bool>;
 
     // Game root container (preserved so switching Menu <-> Game is instant!)
     private var gameRoot: core.Widget;
@@ -42,9 +45,9 @@ export class GameUI {
     private var btnBackMenu: controls.Button;
     private var lblNotice: controls.Label;
 
-    // Main Menu inputs
-    var InputHost: controls.TextInput;
+    // Online Lobby inputs (no server IP input — server address is fixed in data/server.json)
     var InputName: controls.TextInput;
+    var InputRoomName: controls.TextInput;
 
     // Left panel: 16-card Deck Manager (2D Prep)
     private var leftPanel: core.Widget;
@@ -81,6 +84,8 @@ export class GameUI {
         this.app = app;
         this.registry = registry;
         this.onAction = onAction;
+        this.cardArtCache = collections.Map<string, render.Texture>.Create();
+        this.cardArtMissing = collections.Map<string, bool>.Create();
 
         var d = app.Device;
         var theme = ui.DarkTheme();
@@ -96,7 +101,7 @@ export class GameUI {
         theme.AccentHover = core.Color(0.42, 0.94, 1.00);
         theme.AccentActive = core.Color(0.18, 0.68, 0.80);
         theme.TextOnAccent = theme.Background;
-        theme.FontSize = 15;
+        theme.FontSize = 17;
         this.theme = theme;
 
         var host = ui.Window("ArtificialCard", 1360, 820);
@@ -106,29 +111,30 @@ export class GameUI {
         var font = this.LoadFont();
         host.Context = core.UiContext(app.Window, d, render.Canvas2D.Create(d), font, theme);
         host.SyncMetrics(app.Window.GetMetrics());
+        host.SetAutoScale(1360, 820, 0.72, 2.5);
 
         this.Preview = ui.ImageView().ScaleMode(controls.ImageScale.Stretch);
         this.BattleOverlay = hudOverlay.BattleHudOverlay();
 
         // Top bar
         var self = this;
-        this.lblRound = ui.Label("主菜单").FontSize(17).Color(theme.Accent);
-        this.lblNet = ui.Label("未进入对局").Muted().FontSize(14);
-        this.lblMyStats = ui.Label("").FontSize(15).Color(core.Color(0.98, 0.86, 0.38));
-        this.lblOppStats = ui.Label("").FontSize(15).Color(core.Color(1.0, 0.45, 0.50));
-        this.btnBackMenu = ui.Button("返回主菜单", @[self](): void {
-            self.FireAction("menu", 0);
+        this.lblRound = ui.Label("主菜单").FontSize(19).Color(theme.Accent);
+        this.lblNet = ui.Label("未进入对局").Muted().FontSize(15);
+        this.lblMyStats = ui.Label("").FontSize(16).Color(core.Color(0.98, 0.86, 0.38));
+        this.lblOppStats = ui.Label("").FontSize(16).Color(core.Color(1.0, 0.45, 0.50));
+        this.btnBackMenu = ui.Button("退出对局", @[self](): void {
+            self.FireAction("leave_game", 0);
         });
-        this.btnBackMenu.Width(104).Height(32);
+        this.btnBackMenu.Width(116).Height(36);
 
-        this.InputHost = ui.TextInput("127.0.0.1");
-        this.InputHost.Width(280).Height(36);
         this.InputName = ui.TextInput("架构师");
-        this.InputName.Width(280).Height(36);
+        this.InputName.Width(190).Height(40);
+        this.InputRoomName = ui.TextInput("");
+        this.InputRoomName.Width(360).Height(42);
 
         var header = ui.HStack([
-            ui.Label("ArtificialCard").FontSize(22).Color(theme.Accent),
-            ui.Label("AI娘 3D 卡牌").Muted().FontSize(15),
+            ui.Label("ArtificialCard").FontSize(24).Color(theme.Accent),
+            ui.Label("AI娘 3D 卡牌").Muted().FontSize(16),
             ui.Spacer(),
             this.lblRound,
             ui.Spacer(),
@@ -139,25 +145,25 @@ export class GameUI {
             this.btnBackMenu
         ]).Gap(12).CrossAlign(core.Align.Center).PaddingXY(18, 10);
 
-        this.lblNotice = ui.Label("").FontSize(14).Color(core.Color(1.0, 0.78, 0.32));
+        this.lblNotice = ui.Label("").FontSize(16).Color(core.Color(1.0, 0.78, 0.32));
 
         // Left 2D Deck Panel (16-card cap)
-        this.lblDeckCount = ui.Label("当前牌组 (4 / 16)").FontSize(17).Color(theme.Accent);
+        this.lblDeckCount = ui.Label("当前牌组 (4 / 16)").FontSize(19).Color(theme.Accent);
         this.barDeckCap = ui.ProgressBar(0.25);
         this.barDeckCap.Height(10);
-        this.deckListBox = ui.VStack([]).Gap(6);
+        this.deckListBox = ui.VStack([]).Gap(7);
         var leftContent = ui.VStack([
             this.lblDeckCount,
             this.barDeckCap,
-            ui.Label("悬停查看卡牌详情，点击 [移出] 淘汰旧卡").Muted().FontSize(13),
+            ui.Label("悬停查看卡牌详情，点击 [移出] 淘汰旧卡").Muted().FontSize(14).Wrap(true),
             ui.Divider(),
             ui.ScrollView(this.deckListBox).Flex()
         ]).Gap(8).Padding(14);
-        this.leftPanel = ui.Panel(leftContent).Radius(0).Border(theme.Border, 1).Width(330);
+        this.leftPanel = ui.Panel(leftContent).Radius(0).Border(theme.Border, 1).Width(356);
 
         // Center bottom workbench (2D Prep / Draft / Gameover)
         this.bottomBox = ui.VStack([]).Gap(8).Padding(12);
-        this.bottomPanel = ui.Panel(this.bottomBox).Radius(0).Border(theme.Border, 1).Height(230);
+        this.bottomPanel = ui.Panel(this.bottomBox).Radius(0).Border(theme.Border, 1).Height(264);
 
         var centerCol = ui.VStack([
             this.Preview.Flex(),
@@ -165,14 +171,14 @@ export class GameUI {
         ]).Flex();
 
         // Right Panel (Inspector in Prep, Battle Log in Battle)
-        this.rightTitle = ui.Label("卡牌详情与烈度").FontSize(17).Color(theme.Accent);
+        this.rightTitle = ui.Label("卡牌详情与烈度").FontSize(19).Color(theme.Accent);
         this.rightBox = ui.VStack([]).Gap(8);
         var rightContent = ui.VStack([
             this.rightTitle,
             ui.Divider(),
             ui.ScrollView(this.rightBox).Flex()
         ]).Gap(8).Padding(14);
-        this.rightPanel = ui.Panel(rightContent).Radius(0).Border(theme.Border, 1).Width(300);
+        this.rightPanel = ui.Panel(rightContent).Radius(0).Border(theme.Border, 1).Width(332);
 
         this.gameRoot = ui.VStack([
             ui.Panel(header).Radius(0).Border(theme.Border, 0),
@@ -211,16 +217,16 @@ export class GameUI {
         var rc = this.RarityColor(c.Rarity);
         var self = this;
 
-        var title = ui.Label("[" + types.RarityLabel(c.Rarity) + "] " + c.Name).Color(rc).FontSize(14);
+        var title = ui.Label("[" + types.RarityLabel(c.Rarity) + "] " + c.Name).Color(rc).FontSize(16);
         var subText = types.TypeLabel(c.Type) + " · " + text.FormatInt(c.Cost) + "费";
-        if (c.Type == "hero") { subText = subText + " · HP " + text.FormatInt(c.Hp); }
+        if (c.Type == "hero") { subText = subText + " · HP " + text.FormatInt(c.Hp) + " · 唯一"; }
         if (c.Type == "effect") { subText = subText + " · " + text.FormatInt(c.Duration) + "回合"; }
         if (c.Banish) { subText = subText + " · 除外"; }
-        var sub = ui.Label(subText).Muted().FontSize(12);
+        var sub = ui.Label(subText).Muted().FontSize(14);
 
         var btnDel = ui.Button("移出", @[self, deckIdx](): void {
             self.FireAction("remove_deck", deckIdx);
-        }).Width(56).Height(30).Enabled(canRemove);
+        }).Width(64).Height(34).Enabled(canRemove);
 
         var row = ui.HStack([
             ui.VStack([title, sub]).Gap(2).Flex(),
@@ -259,7 +265,7 @@ export class GameUI {
 
     private def RebuildBottomWorkbench(
         screen: string, phase: string, replaying: bool, matchWinner: number, yourSide: number,
-        diamonds: number, deckCount: number, maxDeckSize: number,
+        diamonds: number, deckCount: number, maxDeckSize: number, heroCount: number,
         pendingOffer: Array<string>, round: number, notice: string,
         replaySpeed: number, curP0: object, curP1: object
     ) {
@@ -267,34 +273,7 @@ export class GameUI {
         var self = this;
 
         if (notice != "") {
-            this.bottomBox.Add(ui.Label("提示：" + notice).Color(core.Color(1.0, 0.78, 0.32)).FontSize(14));
-        }
-
-        if (screen == "menu") {
-            this.bottomBox.Add(ui.Label("欢迎来到 ArtificialCard · AI娘 3D 自动战斗卡牌！选择游玩模式开始对局：").FontSize(17).Color(this.theme.Accent));
-            this.bottomBox.Add(ui.HStack([
-                ui.Label("架构师昵称:").Muted().FontSize(14),
-                this.InputName,
-                ui.Label("   联机服务器 IP:").Muted().FontSize(14),
-                this.InputHost,
-                ui.Label(":19527").Muted().FontSize(14),
-                ui.Spacer()
-            ]).Gap(8).CrossAlign(core.Align.Center));
-
-            this.bottomBox.Add(ui.HStack([
-                ui.Button("单机模式（本地 AI 陪练）", @[self](): void {
-                    self.FireAction("start_local", 0);
-                }).Primary().Width(240).Height(48),
-                ui.Button("联机 AI 房（连接服务端）", @[self](): void {
-                    self.FireAction("start_online_bot", 0);
-                }).Width(220).Height(48),
-                ui.Button("联机 PVP 对战（双人匹配）", @[self](): void {
-                    self.FireAction("start_online_pvp", 0);
-                }).Width(230).Height(48),
-                ui.Spacer()
-            ]).Gap(14));
-            this.bottomBox.Add(ui.Label("提示：上方 3D 展示台正展出全部 7 阶雕刻厚卡（白 → 绿 → 蓝 → 紫 → 金 → 红 → 黑奇点），鼠标悬停可检视！").Muted().FontSize(13));
-            return;
+            this.bottomBox.Add(ui.Label("提示：" + notice).Color(core.Color(1.0, 0.78, 0.32)).FontSize(16));
         }
 
         if (replaying) {
@@ -358,9 +337,9 @@ export class GameUI {
         if (phase == "gameover") {
             var banner = "精力耗尽，本局落败！";
             if (matchWinner == yourSide) { banner = "算力登顶！你赢得了整场对局！"; }
-            this.bottomBox.Add(ui.Label(banner).FontSize(22).Color(core.Color(1.0, 0.85, 0.32)));
+            this.bottomBox.Add(ui.Label(banner).FontSize(24).Color(core.Color(1.0, 0.85, 0.32)));
             this.bottomBox.Add(ui.HStack([
-                ui.Button("再来一局 [R]", @[self](): void { self.FireAction("rematch", 0); }).Primary().Width(180).Height(44),
+                ui.Button("再来一局 [R]", @[self](): void { self.FireAction("rematch", 0); }).Primary().Width(200).Height(48),
                 ui.Spacer()
             ]));
             return;
@@ -373,9 +352,9 @@ export class GameUI {
                 hint = "牌组已满 " + text.FormatInt(maxDeckSize) + " 张！可先在左侧 [移出] 旧牌，或直接放弃本次抽卡";
             }
             this.bottomBox.Add(ui.HStack([
-                ui.Label(hint).Color(core.Color(1.0, 0.86, 0.35)).FontSize(14),
+                ui.Label(hint).Color(core.Color(1.0, 0.86, 0.35)).FontSize(15),
                 ui.Spacer(),
-                ui.Button("放弃本次抽卡 [0]", @[self](): void { self.FireAction("skip_offer", 0); }).Width(150).Height(28)
+                ui.Button("放弃本次抽卡 [0]", @[self](): void { self.FireAction("skip_offer", 0); }).Width(172).Height(34)
             ]).Gap(10).CrossAlign(core.Align.Center));
 
             var offerRow = ui.HStack([]).Gap(10);
@@ -385,20 +364,20 @@ export class GameUI {
                 if (c == null) { continue; }
                 var rc = this.RarityColor(c.Rarity);
                 var meta = types.TypeLabel(c.Type) + " · " + text.FormatInt(c.Cost) + "费";
-                if (c.Type == "hero") { meta = meta + " · HP " + text.FormatInt(c.Hp); }
+                if (c.Type == "hero") { meta = meta + " · HP " + text.FormatInt(c.Hp) + " · [唯一/败除]"; }
                 if (c.Type == "effect") { meta = meta + " · " + text.FormatInt(c.Duration) + "回合"; }
                 if (c.Banish) { meta = meta + " · [除外]"; }
                 var pickIdx = i;
                 var cardBox = ui.VStack([
-                    ui.Label("[" + types.RarityLabel(c.Rarity) + "] " + c.Name).Color(rc).FontSize(15),
-                    ui.Label(meta).Muted().FontSize(12),
-                    ui.Label(c.Desc).FontSize(12).Wrap(true),
+                    ui.Label("[" + types.RarityLabel(c.Rarity) + "] " + c.Name).Color(rc).FontSize(17),
+                    ui.Label(meta).Muted().FontSize(14),
+                    ui.Label(c.Desc).FontSize(14).Wrap(true),
                     ui.Spacer(),
                     ui.Button("选入牌组 [" + text.FormatInt(i + 1) + "]", @[self, pickIdx](): void {
                         self.FireAction("pick", pickIdx);
-                    }).Primary().Height(32).Enabled(deckCount < maxDeckSize)
-                ]).Gap(4).Padding(8);
-                offerRow.Add(ui.Panel(cardBox).Background(this.theme.Surface).Border(rc, 2).Radius(8).Flex().Height(158));
+                    }).Primary().Height(36).Enabled(deckCount < maxDeckSize)
+                ]).Gap(4).Padding(9);
+                offerRow.Add(ui.Panel(cardBox).Background(this.theme.Surface).Border(rc, 2).Radius(8).Flex().Height(184));
             }
             this.bottomBox.Add(offerRow);
         } else {
@@ -408,17 +387,49 @@ export class GameUI {
                           "%  蓝:" + text.FormatInt(w[2]) + "%  紫:" + text.FormatInt(w[3]) +
                           "%  金:" + text.FormatInt(w[4]) + "%  红:" + text.FormatInt(w[5]) +
                           "%  黑:" + text.FormatInt(w[6]) + "%";
-            this.bottomBox.Add(ui.Label("2D 整备工作台 · 构筑你的 16 张极限牌组").FontSize(16).Color(this.theme.Accent));
-            this.bottomBox.Add(ui.Label(probStr).Muted().FontSize(13));
+            var heroInfo = "牌组英雄: " + text.FormatInt(heroCount) + "/8";
+            if (heroCount >= 8) {
+                heroInfo = heroInfo + "（已达 8 张上限，不再摸出英雄牌）";
+            } else if (heroCount > 0) {
+                var penWhole = (heroCount * 25) / 2;
+                var penStr = text.FormatInt(penWhole);
+                if ((heroCount % 2) == 1) {
+                    penStr = text.FormatInt((heroCount * 25 - 1) / 2) + ".5";
+                }
+                heroInfo = heroInfo + "（英雄摸取概率修正 -" + penStr + "%）";
+            } else {
+                heroInfo = heroInfo + "（英雄摸取概率无惩罚）";
+            }
+            this.bottomBox.Add(ui.Label("2D 整备工作台 · 构筑你的 16 张极限牌组").FontSize(18).Color(this.theme.Accent));
+            this.bottomBox.Add(ui.Label(probStr).Muted().FontSize(15).Wrap(true));
+            this.bottomBox.Add(ui.Label(heroInfo).Color(core.Color(0.88, 0.65, 1.0)).FontSize(14).Wrap(true));
             this.bottomBox.Add(ui.HStack([
                 ui.Button("消耗 1 钻石 · 抽卡三选一 [D] (余 " + text.FormatInt(diamonds) + " 钻)", @[self](): void {
                     self.FireAction("draw", 0);
-                }).Primary().Height(46).Width(310).Enabled(diamonds >= 1),
+                }).Primary().Height(50).Width(360).Enabled(diamonds >= 1),
                 ui.Button("整备完毕 · 开始自动战斗 [Space]", @[self](): void {
                     self.FireAction("ready", 0);
-                }).Height(46).Width(260),
+                }).Height(50).Width(290),
                 ui.Spacer()
             ]).Gap(14));
+        }
+    }
+
+    private def GetCardArtTexture(cardId: string): render.Texture {
+        if (this.cardArtCache.Has(cardId)) { return this.cardArtCache[cardId]; }
+        if (this.cardArtMissing.Has(cardId)) { return null; }
+        var rel = "textures/cards/" + cardId + ".png";
+        if (!stdio.IO.Exists("assets/" + rel)) {
+            this.cardArtMissing[cardId] = true;
+            return null;
+        }
+        try {
+            var tex = this.app.Assets.LoadTexture(rel);
+            this.cardArtCache[cardId] = tex;
+            return tex;
+        } catch (err) {
+            this.cardArtMissing[cardId] = true;
+            return null;
         }
     }
 
@@ -427,7 +438,7 @@ export class GameUI {
         if (replaying) {
             this.rightTitle.SetText("实时自动战斗战报");
             for (var i = 0; i < replayLog.Length; i += 1) {
-                this.rightBox.Add(ui.Label(replayLog[i]).FontSize(13));
+                this.rightBox.Add(ui.Label(replayLog[i]).FontSize(15).Wrap(true));
             }
             return;
         }
@@ -441,33 +452,46 @@ export class GameUI {
                 if (c.Type == "hero") { meta = meta + "  |  生命: " + text.FormatInt(c.Hp); }
                 if (c.Type == "effect") { meta = meta + "  |  持续: " + text.FormatInt(c.Duration) + " 回合"; }
                 var banishTxt = "使用后进入弃牌堆（可洗回）";
-                if (c.Banish) { banishTxt = "【除外】触发后移出本轮，不洗回牌组"; }
-                var detail = ui.VStack([
-                    ui.Label("[" + types.RarityLabel(c.Rarity) + "] " + c.Name).Color(rc).FontSize(18),
-                    ui.Label(meta).FontSize(13).Wrap(true),
-                    ui.Label(banishTxt).Color(core.Color(0.88, 0.60, 1.0)).FontSize(12).Wrap(true),
-                    ui.Divider(),
-                    ui.Label(c.Desc).FontSize(14).Wrap(true)
-                ]).Gap(6).Padding(10);
+                if (c.Type == "hero") { banishTxt = "【英雄唯一】同名英雄限带 1 张，落败后直接除外（本轮不再摸回）"; }
+                else if (c.Banish) { banishTxt = "【除外】触发后移出本轮，不洗回牌组"; }
+                var detailItems: Array<core.Widget> = [];
+                var artTex = this.GetCardArtTexture(inspectId);
+                if (artTex != null) {
+                    var artImg = ui.ImageView(artTex).ScaleMode(controls.ImageScale.Contain);
+                    artImg.Width(176).Height(264);
+                    detailItems.Add(ui.HStack([ui.Spacer(), artImg, ui.Spacer()]));
+                }
+                detailItems.Add(ui.Label("[" + types.RarityLabel(c.Rarity) + "] " + c.Name).Color(rc).FontSize(20));
+                detailItems.Add(ui.Label(meta).FontSize(15).Wrap(true));
+                detailItems.Add(ui.Label(banishTxt).Color(core.Color(0.88, 0.60, 1.0)).FontSize(14).Wrap(true));
+                detailItems.Add(ui.Divider());
+                detailItems.Add(ui.Label(c.Desc).FontSize(16).Wrap(true));
+                var detail = ui.VStack(detailItems).Gap(6).Padding(10);
                 this.rightBox.Add(ui.Panel(detail).Background(this.theme.Surface).Border(rc, 2).Radius(8));
             }
         } else {
-            this.rightBox.Add(ui.Label("将鼠标悬停在左侧牌组列表或 3D 厚卡上即可直接查看详情。").Muted().FontSize(13).Wrap(true));
+            this.rightBox.Add(ui.Label("将鼠标悬停在左侧牌组列表或 3D 厚卡上即可直接查看详情。").Muted().FontSize(15).Wrap(true));
         }
 
         this.rightBox.Add(ui.Divider());
-        this.rightBox.Add(ui.Label("战斗规则速览").FontSize(15).Color(this.theme.Accent));
-        this.rightBox.Add(ui.Label("• 牌组上限 16 张，跨轮永久保留").Muted().FontSize(13));
-        this.rightBox.Add(ui.Label("• 初始抽 1 张，每回合抽 3 张（首回合 4 张）").Muted().FontSize(13));
-        this.rightBox.Add(ui.Label("• 算力点从 4 起每回合 +1 回满").Muted().FontSize(13));
-        this.rightBox.Add(ui.Label("• 场上最多 3 位 AI 娘，先锋优先承伤").Muted().FontSize(13));
-        this.rightBox.Add(ui.Label("• 败方扣除 [对局烈度 + 胜方火力] 精力").Muted().FontSize(13));
+        this.rightBox.Add(ui.Label("战斗规则速览").FontSize(17).Color(this.theme.Accent));
+        this.rightBox.Add(ui.Label("• 牌组上限 16 张，跨轮永久保留").Muted().FontSize(14).Wrap(true));
+        this.rightBox.Add(ui.Label("• 初始抽 1 张，每回合抽 3 张（首回合 4 张）").Muted().FontSize(14).Wrap(true));
+        this.rightBox.Add(ui.Label("• 算力点从 4 起每回合 +1 回满").Muted().FontSize(14).Wrap(true));
+        this.rightBox.Add(ui.Label("• 同名英雄限带 1 张，场上最多 3 位，落败后直接除外").Muted().FontSize(14).Wrap(true));
+        this.rightBox.Add(ui.Label("• 牌组英雄越多越难摸到（每张 -12.5%，满 8 张不再摸出）").Muted().FontSize(14).Wrap(true));
+        this.rightBox.Add(ui.Label("• 玩家每轮初始本体生命 45 点，败方扣除 [烈度+火力] 精力").Muted().FontSize(14).Wrap(true));
     }
 
     def SyncState(
         screen: string,
         selectedPackIds: Array<string>,
         poolSeriesFilter: string,
+        netConnected: bool,
+        lobbyRooms: Array<object>,
+        waitingRoomId: number,
+        waitingRoomName: string,
+        poolCount: number,
         round: number, intensity: number, netStatus: string,
         myStamina: number, myMaxStamina: number, myFirepower: number, myDiamonds: number,
         oppName: string, oppStamina: number, oppMaxStamina: number, oppFirepower: number,
@@ -488,11 +512,26 @@ export class GameUI {
             return;
         }
         if (screen == "online") {
-            var osig = notice;
+            var connTag = "0";
+            if (netConnected) { connTag = "1"; }
+            var osig = connTag + "|" + netStatus + "|" + text.FormatInt(waitingRoomId) + "|" +
+                       waitingRoomName + "|" + text.FormatInt(poolCount) + "|" + notice + "|" +
+                       text.FormatInt(lobbyRooms.Length);
+            for (var i = 0; i < lobbyRooms.Length; i += 1) {
+                var rm = lobbyRooms[i];
+                osig = osig + ";" + text.FormatInt(json.GetOrDefault(rm, "id", 0) as number) +
+                       ":" + (json.GetOrDefault(rm, "name", "") as string) +
+                       ":" + (json.GetOrDefault(rm, "status", "") as string) +
+                       ":" + text.FormatInt(json.GetOrDefault(rm, "players", 0) as number);
+            }
             if (this.currentScreen != "online" || osig != this.lastOnlineSig) {
                 this.currentScreen = "online";
                 this.lastOnlineSig = osig;
-                this.Host.SetContent(menuView.BuildOnlineScreen(this.theme, this.InputName, this.InputHost, notice, cb));
+                this.Host.SetContent(menuView.BuildOnlineScreen(
+                    this.theme, this.InputName, this.InputRoomName,
+                    netConnected, netStatus, lobbyRooms,
+                    waitingRoomId, waitingRoomName, poolCount, notice, cb
+                ));
             }
             return;
         }
@@ -543,17 +582,22 @@ export class GameUI {
             this.RebuildDeckList(deck, maxDeckSize, !replaying && phase == "prep");
         }
 
+        var heroCount = 0;
+        for (var i = 0; i < deck.Length; i += 1) {
+            var hc = this.registry.Get(deck[i]);
+            if (hc != null && hc.Type == "hero") { heroCount += 1; }
+        }
         var spdTag = "1x";
         if (replaySpeed < 0.35) { spdTag = "2x"; }
         var offerSig = phase + "|" + rpTag + "|" + text.FormatInt(myDiamonds) + "|" +
-            text.FormatInt(deck.Length) + "|" + text.FormatInt(round) + "|" + notice + "|" +
+            text.FormatInt(deck.Length) + "|" + text.FormatInt(heroCount) + "|" + text.FormatInt(round) + "|" + notice + "|" +
             text.FormatInt(replayLog.Length) + "|" + spdTag;
         for (var i = 0; i < pendingOffer.Length; i += 1) { offerSig = offerSig + ":" + pendingOffer[i]; }
         if (offerSig != this.lastOfferSig) {
             this.lastOfferSig = offerSig;
             this.RebuildBottomWorkbench(
                 "game", phase, replaying, matchWinner, yourSide,
-                myDiamonds, deck.Length, maxDeckSize,
+                myDiamonds, deck.Length, maxDeckSize, heroCount,
                 pendingOffer, round, notice, replaySpeed, curP0, curP1
             );
         }
@@ -576,9 +620,22 @@ export class GameUI {
     def Render(scene: rk.Scene, camera: rk.PerspectiveCamera, output: render.RenderTarget = null) {
         var ctx = this.Host.Context;
         var d = ctx.Device;
+        if (output == null) {
+            var m = this.app.Window.GetMetrics();
+            if (m.Minimized != this.Host.Minimized ||
+                m.PixelWidth != this.Host.SurfaceWidth() ||
+                m.PixelHeight != this.Host.SurfaceHeight() ||
+                m.DisplayScale != ctx.DisplayScale) {
+                this.Host.SyncMetrics(m);
+            }
+        }
         var w = this.Host.SurfaceWidth();
         var h = this.Host.SurfaceHeight();
-        if (output != null) { w = output.Width; h = output.Height; }
+        if (output != null) {
+            w = output.Width;
+            h = output.Height;
+            this.Host.UpdateAutoScale(w, h);
+        }
         if (this.Host.Minimized || w < 64 || h < 64) { time.Sleep(0.03); return; }
 
         this.Host.Measure(ctx, w, h);
@@ -606,6 +663,7 @@ export class GameUI {
             }
             d.BeginPass(output, { Color: [0.055, 0.068, 0.095, 1] });
             try {
+                d.SetViewport(0, 0, w, h);
                 this.Host.Render(ctx);
                 if (this.currentScreen == "game" && this.overlayReplaying && box.Width > 0 && box.Height > 0) {
                     var px = this.app.PointerX * ctx.PixelsPerWindowX;

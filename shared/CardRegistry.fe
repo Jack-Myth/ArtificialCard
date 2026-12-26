@@ -87,7 +87,7 @@ export class CardRegistry {
         var root = json.Parse(raw) as object;
         var cfg = types.GameConfig();
         cfg.InitialStamina = json.GetOrDefault(root, "initialStamina", 50) as number;
-        cfg.InitialRoundHp = json.GetOrDefault(root, "initialRoundHp", 30) as number;
+        cfg.InitialRoundHp = json.GetOrDefault(root, "initialRoundHp", 45) as number;
         cfg.MaxDeckSize = json.GetOrDefault(root, "maxDeckSize", 16) as number;
         cfg.InitialCompute = json.GetOrDefault(root, "initialCompute", 4) as number;
         cfg.ComputePerTurn = json.GetOrDefault(root, "computePerTurn", 1) as number;
@@ -148,13 +148,26 @@ export class CardRegistry {
 
     def ExpandPacksToPool(packIds: Array<string>): Array<string> {
         var result: Array<string> = [];
+        var seenHeroes: Array<string> = [];
         for (var i = 0; i < packIds.Length; i += 1) {
             var p = this.GetPack(packIds[i]);
             if (p != null) {
                 for (var e = 0; e < p.Entries.Length; e += 1) {
                     var entry = p.Entries[e];
-                    for (var k = 0; k < entry.Count; k += 1) {
-                        result.Add(entry.CardId);
+                    var cdef = this.Get(entry.CardId);
+                    if (cdef != null && cdef.Type == "hero") {
+                        var dup = false;
+                        for (var h = 0; h < seenHeroes.Length; h += 1) {
+                            if (seenHeroes[h] == entry.CardId) { dup = true; break; }
+                        }
+                        if (!dup) {
+                            seenHeroes.Add(entry.CardId);
+                            result.Add(entry.CardId);
+                        }
+                    } else {
+                        for (var k = 0; k < entry.Count; k += 1) {
+                            result.Add(entry.CardId);
+                        }
                     }
                 }
             }
@@ -190,13 +203,26 @@ export class CardRegistry {
         }
         // Backwards compatibility for legacy entries-based JSON
         var result: Array<string> = [];
+        var seenHeroes: Array<string> = [];
         var entries = json.GetOrDefault(root, "entries", []) as Array;
         for (var i = 0; i < entries.Length; i += 1) {
             var e = entries[i] as object;
             var id = json.GetOrDefault(e, "id", "") as string;
             var count = json.GetOrDefault(e, "count", 1) as number;
-            if (this.ById.Has(id)) {
-                for (var k = 0; k < count; k += 1) { result.Add(id); }
+            var cdef = this.Get(id);
+            if (cdef != null) {
+                if (cdef.Type == "hero") {
+                    var dup = false;
+                    for (var h = 0; h < seenHeroes.Length; h += 1) {
+                        if (seenHeroes[h] == id) { dup = true; break; }
+                    }
+                    if (!dup && count > 0) {
+                        seenHeroes.Add(id);
+                        result.Add(id);
+                    }
+                } else {
+                    for (var k = 0; k < count; k += 1) { result.Add(id); }
+                }
             }
         }
         return result;

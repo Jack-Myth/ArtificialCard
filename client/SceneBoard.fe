@@ -4,6 +4,8 @@ import math;
 import render;
 import json;
 import text;
+import stdio;
+import collections;
 import types from "../shared/Types";
 import reg from "../shared/CardRegistry";
 
@@ -50,14 +52,20 @@ export class SceneBoard {
     var HoveredTag = "";
     var HoveredCardId = "";
     private var device: render.Device;
+    private var assets: rk.AssetManager;
     private var registry: reg.CardRegistry;
+    private var artCache: collections.Map<string, render.Texture>;
+    private var missingArt: collections.Map<string, bool>;
     private var elapsed = 0;
     private var camBasePos: math.Vec3;
     private var camShake = 0;
 
     def SceneBoard(app: rk.Application, registry: reg.CardRegistry) {
         this.device = app.Device;
+        this.assets = app.Assets;
         this.registry = registry;
+        this.artCache = collections.Map<string, render.Texture>.Create();
+        this.missingArt = collections.Map<string, bool>.Create();
         this.Scene = rk.Scene();
         this.Scene.Background = [0.03, 0.04, 0.07, 1];
         this.Cache = rk.GltfCache(this.device);
@@ -167,11 +175,52 @@ export class SceneBoard {
         return null;
     }
 
+    private def LoadCardArt(cardId: string): render.Texture {
+        if (this.artCache.Has(cardId)) { return this.artCache[cardId]; }
+        if (this.missingArt.Has(cardId)) { return null; }
+        var rel = "textures/cards/" + cardId + ".png";
+        var full = "assets/" + rel;
+        if (!stdio.IO.Exists(full)) {
+            this.missingArt[cardId] = true;
+            return null;
+        }
+        try {
+            var tex = this.assets.LoadTexture(rel);
+            this.artCache[cardId] = tex;
+            return tex;
+        } catch (err) {
+            this.missingArt[cardId] = true;
+            return null;
+        }
+    }
+
+    private def ApplyCardArt(model: rk.GltfModel, cardId: string) {
+        var tex = this.LoadCardArt(cardId);
+        if (tex == null) { return; }
+        var artNode = model.Find("CardArt");
+        if (artNode == null) { return; }
+        var mat = rk.StandardMaterial(0.84, 0.84, 0.84, 0.02, 0.62);
+        mat.Map = tex;
+        mat.Clearcoat = 0.10;
+        mat.ClearcoatRoughness = 0.45;
+        mat.EmissiveMap = tex;
+        mat.Emissive = math.Vec3.Create(0.04, 0.04, 0.04);
+        mat.DoubleSided = false;
+        for (var i = 0; i < artNode.ChildCount(); i += 1) {
+            var child = artNode.Child(i);
+            if (child is rk.Mesh) {
+                var m = child as rk.Mesh;
+                m.Surface = mat;
+            }
+        }
+    }
+
     def SpawnAnimatedCard(cardId: string, tag: string, key: string, startPos: math.Vec3, targetPos: math.Vec3, rot: math.Vec3, scale = 1.0, arc = 1.2): CardSlotVisual {
         var c = this.registry.Get(cardId);
         var rarity = "white";
         if (c != null) { rarity = c.Rarity; }
         var inst = this.Cache.Load(this.ModelPathForRarity(rarity));
+        this.ApplyCardArt(inst, cardId);
         inst.Name = tag;
         inst.Position = startPos;
         inst.Rotation = rot;
@@ -240,8 +289,8 @@ export class SceneBoard {
     def ShowGalleryShowcase() {
         this.ClearCards();
         var ids: Array<string> = [
-            "token_burst", "lora_adapter", "flash_attn",
-            "hero_perplexity", "hero_deepseek", "hero_chatgpt", "agi_singularity"
+            "hero_perplexity", "hero_llama", "hero_deepseek",
+            "hero_chatgpt", "hero_claude", "hero_gemini", "event_hundred_models"
         ];
         for (var i = 0; i < ids.Length; i += 1) {
             var x = (i - 3) * 1.48;

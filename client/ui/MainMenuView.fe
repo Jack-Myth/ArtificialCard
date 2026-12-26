@@ -3,6 +3,7 @@ import core from "../../vendor/FeatherWidget/fw/core";
 import layout from "../../vendor/FeatherWidget/fw/layout";
 import controls from "../../vendor/FeatherWidget/fw/controls";
 import text;
+import json;
 import types from "../../shared/Types";
 import reg from "../../shared/CardRegistry";
 
@@ -25,17 +26,17 @@ export def BuildMainMenu(
     var btnRow = ui.HStack([
         ui.Spacer(),
         ui.VStack([
-            ui.Label("ArtificialCard").FontSize(34).Color(theme.Accent),
-            ui.Label("AI娘 · 3D 自动战斗卡牌").Muted().FontSize(16),
+            ui.Label("ArtificialCard").FontSize(38).Color(theme.Accent),
+            ui.Label("AI娘 · 3D 自动战斗卡牌").Muted().FontSize(18),
             ui.Divider(),
-            ui.Button("单机游戏", @[onAction](): void { onAction("start_local", 0); }).Primary().Width(280).Height(48),
-            ui.Button("联机游戏", @[onAction](): void { onAction("open_online", 0); }).Width(280).Height(46),
-            ui.Button("牌库配置", @[onAction](): void { onAction("open_pool", 0); }).Width(280).Height(46)
+            ui.Button("单机游戏", @[onAction](): void { onAction("start_local", 0); }).Primary().Width(300).Height(50),
+            ui.Button("联机游戏", @[onAction](): void { onAction("open_online", 0); }).Width(300).Height(48),
+            ui.Button("牌库配置", @[onAction](): void { onAction("open_pool", 0); }).Width(300).Height(48)
         ]).Gap(12).CrossAlign(core.Align.Center).PaddingXY(36, 22),
         ui.Spacer()
     ]);
 
-    var menuBar = ui.Panel(btnRow).Background(theme.Panel).Border(theme.Border, 1).Radius(0).Height(310);
+    var menuBar = ui.Panel(btnRow).Background(theme.Panel).Border(theme.Border, 1).Radius(0).Height(332);
     return ui.VStack([
         preview3D.Flex(),
         ui.Divider(),
@@ -43,48 +44,163 @@ export def BuildMainMenu(
     ]);
 }
 
-// 2. Standalone Online Lobby screen
+// 2. Standalone Online Room Lobby screen (Server address is fixed in data/server.json — no IP input!)
 export def BuildOnlineScreen(
     theme: core.Theme,
     inputName: controls.TextInput,
-    inputHost: controls.TextInput,
+    inputRoomName: controls.TextInput,
+    connected: bool,
+    statusText: string,
+    rooms: Array<object>,
+    waitingRoomId: number,
+    waitingRoomName: string,
+    poolCount: number,
     notice: string,
     onAction: (string, number) -> void
 ): core.Widget {
-    var items = ui.VStack([
-        ui.Label("联机游戏大厅").FontSize(28).Color(theme.Accent),
-        ui.Label("连接到 ArtificialCard 权威服务端（默认端口 19527）").Muted().FontSize(14),
-        ui.Divider(),
-        ui.HStack([
-            ui.Label("架构师昵称").FontSize(15).Width(110),
-            inputName
-        ]).Gap(12).CrossAlign(core.Align.Center),
-        ui.HStack([
-            ui.Label("服务器 IP").FontSize(15).Width(110),
-            inputHost
-        ]).Gap(12).CrossAlign(core.Align.Center)
-    ]).Gap(14).Padding(28);
+    var statusColor = core.Color(0.62, 0.70, 0.78);
+    if (connected) { statusColor = core.Color(0.32, 0.94, 0.60); }
+
+    // Top bar: Title + Player ID + Connect/Update + Back
+    var connBtnText = "连接服务器";
+    if (connected) { connBtnText = "更新 ID"; }
+    var header = ui.HStack([
+        ui.Label("联机房间大厅").FontSize(24).Color(theme.Accent),
+        ui.Label("• " + statusText).Color(statusColor).FontSize(16),
+        ui.Spacer(),
+        ui.Label("玩家 ID").FontSize(16),
+        inputName,
+        ui.Button(connBtnText, @[onAction](): void { onAction("connect_server", 0); }).Primary(!connected).Width(128).Height(40),
+        ui.Button("返回主界面", @[onAction](): void { onAction("menu", 0); }).Width(122).Height(40)
+    ]).Gap(10).CrossAlign(core.Align.Center).PaddingXY(18, 10);
+
+    var root = ui.VStack([
+        ui.Panel(header).Radius(0).Border(theme.Border, 0),
+        ui.Divider()
+    ]);
 
     if (notice != "") {
-        items.Add(ui.Label(notice).Color(core.Color(1.0, 0.55, 0.35)).FontSize(14));
+        root.Add(ui.Panel(ui.Label("提示：" + notice).Color(core.Color(1.0, 0.72, 0.32)).FontSize(16))
+            .Radius(0).Border(theme.Border, 0).PaddingXY(20, 8));
     }
 
-    items.Add(ui.Divider());
-    items.Add(ui.HStack([
-        ui.Button("联机 PVP 对战（双人匹配）", @[onAction](): void { onAction("start_online_pvp", 0); }).Primary().Width(230).Height(46),
-        ui.Button("联机 AI 房（服务端陪练）", @[onAction](): void { onAction("start_online_bot", 0); }).Width(220).Height(46)
-    ]).Gap(14));
-    items.Add(ui.HStack([
-        ui.Button("返回主界面", @[onAction](): void { onAction("menu", 0); }).Width(150).Height(40),
-        ui.Spacer()
-    ]));
+    // State A: Not yet connected to server
+    if (!connected) {
+        var box = ui.VStack([
+            ui.Label("连接联机大厅").FontSize(28).Color(theme.Accent),
+            ui.Label("在右上角设置好你的玩家 ID 后，点击下方按钮即可连接服务器，创建或加入对局房间！").Muted().FontSize(16).Wrap(true),
+            ui.Divider(),
+            ui.Button("连接服务器进入大厅", @[onAction](): void { onAction("connect_server", 0); }).Primary().Width(300).Height(52)
+        ]).Gap(16).CrossAlign(core.Align.Center).Padding(36);
+        var card = ui.Panel(box).Background(theme.Panel).Border(theme.Border, 1).Radius(12).Width(600);
+        root.Add(ui.VStack([
+            ui.Spacer(),
+            ui.HStack([ui.Spacer(), card, ui.Spacer()]),
+            ui.Spacer()
+        ]).Flex());
+        return root;
+    }
 
-    var card = ui.Panel(items).Background(theme.Panel).Border(theme.Border, 1).Radius(12).Width(540);
-    return ui.VStack([
+    // State B: Connected and currently hosting a waiting room
+    if (waitingRoomId > 0) {
+        var waitBox = ui.VStack([
+            ui.Label("房间 #" + text.FormatInt(waitingRoomId) + "  ·  " + waitingRoomName).FontSize(28).Color(theme.Accent),
+            ui.Label("状态：等待另一位玩家加入房间...").FontSize(18).Color(core.Color(1.0, 0.84, 0.32)),
+            ui.Label("其他玩家在联机大厅点击「刷新房间列表」后即可看到并加入本房间，人齐后自动开始对局！").Muted().FontSize(16).Wrap(true),
+            ui.Divider(),
+            ui.HStack([
+                ui.Button("取消并关闭房间", @[onAction](): void { onAction("leave_room", 0); }).Width(220).Height(48)
+            ]).Gap(12)
+        ]).Gap(16).CrossAlign(core.Align.Center).Padding(36);
+        var waitCard = ui.Panel(waitBox).Background(theme.Panel).Border(theme.Accent, 2).Radius(12).Width(640);
+        root.Add(ui.VStack([
+            ui.Spacer(),
+            ui.HStack([ui.Spacer(), waitCard, ui.Spacer()]),
+            ui.Spacer()
+        ]).Flex());
+        return root;
+    }
+
+    // State C: Connected in Lobby — Left: Create Room | Right: Live Room List!
+    var leftContent = ui.VStack([
+        ui.Label("创建新房间").FontSize(20).Color(theme.Accent),
+        ui.Label("当前出战牌库：共 " + text.FormatInt(poolCount) + " 张牌（可在主界面「牌库配置」调整）").Muted().FontSize(15).Wrap(true),
+        ui.Divider(),
+        ui.Label("房间名称（留空自动生成）").FontSize(16),
+        inputRoomName,
+        ui.Button("创建 PVP 房间（等待玩家加入）", @[onAction](): void { onAction("create_room_pvp", 0); }).Primary().Height(50),
+        ui.Button("创建 AI 陪练房", @[onAction](): void { onAction("create_room_bot", 0); }).Height(46),
         ui.Spacer(),
-        ui.HStack([ui.Spacer(), card, ui.Spacer()]),
-        ui.Spacer()
-    ]);
+        ui.Divider(),
+        ui.Label("提示：创建 PVP 房间后将展示在右侧大厅列表中，其他玩家拉取列表即可一键加入。").Muted().FontSize(14).Wrap(true)
+    ]).Gap(12).Padding(18);
+    var leftCol = ui.Panel(leftContent).Radius(0).Border(theme.Border, 1).Width(410);
+
+    var roomListBox = ui.VStack([]).Gap(10).Padding(10);
+    if (rooms.Length == 0) {
+        roomListBox.Add(ui.Label("当前大厅暂无开放的 PVP 房间。你可以点击左侧「创建 PVP 房间」，或点击右上角「刷新房间列表」拉取最新房间。").Muted().FontSize(16).Wrap(true));
+    } else {
+        for (var i = 0; i < rooms.Length; i += 1) {
+            var rm = rooms[i];
+            var rid = json.GetOrDefault(rm, "id", 0) as number;
+            var rname = json.GetOrDefault(rm, "name", "未命名房间") as string;
+            var rhost = json.GetOrDefault(rm, "hostName", "未知房主") as string;
+            var rguest = json.GetOrDefault(rm, "guestName", "") as string;
+            var rstatus = json.GetOrDefault(rm, "status", "waiting") as string;
+            var rplayers = json.GetOrDefault(rm, "players", 1) as number;
+            var rmax = json.GetOrDefault(rm, "maxPlayers", 2) as number;
+
+            var canJoin = rstatus == "waiting" && rplayers < rmax;
+            var stLabel = "等待加入";
+            var stColor = core.Color(0.32, 0.94, 0.60);
+            if (rstatus == "playing") {
+                stLabel = "对局中";
+                stColor = core.Color(1.0, 0.72, 0.30);
+            } else if (rstatus == "finished") {
+                stLabel = "已结束";
+                stColor = core.Color(0.65, 0.70, 0.78);
+            }
+
+            var meta = "房主：" + rhost;
+            if (rguest != "") { meta = meta + "  vs  " + rguest; }
+            meta = meta + "   |   人数：" + text.FormatInt(rplayers) + "/" + text.FormatInt(rmax);
+
+            var joinId = rid;
+            var row = ui.HStack([
+                ui.VStack([
+                    ui.HStack([
+                        ui.Label("#" + text.FormatInt(rid) + "  " + rname).FontSize(18).Color(theme.Text),
+                        ui.Label("[" + stLabel + "]").FontSize(15).Color(stColor)
+                    ]).Gap(10).CrossAlign(core.Align.Center),
+                    ui.Label(meta).Muted().FontSize(15)
+                ]).Gap(4).Flex(),
+                ui.Button("加入房间", @[onAction, joinId](): void {
+                    onAction("join_room", joinId);
+                }).Primary(canJoin).Enabled(canJoin).Width(120).Height(42)
+            ]).Gap(12).CrossAlign(core.Align.Center).PaddingXY(14, 12);
+
+            roomListBox.Add(ui.Panel(row)
+                .Background(theme.Surface)
+                .HoverBackground(theme.SurfaceHover)
+                .Border(stColor, 1.4)
+                .Radius(8));
+        }
+    }
+
+    var rightHeader = ui.HStack([
+        ui.Label("大厅房间列表（共 " + text.FormatInt(rooms.Length) + " 个房间）").FontSize(20).Color(theme.Accent),
+        ui.Spacer(),
+        ui.Button("刷新房间列表", @[onAction](): void { onAction("refresh_rooms", 0); }).Primary().Width(148).Height(38)
+    ]).Gap(10).CrossAlign(core.Align.Center);
+
+    var rightCol = ui.Panel(ui.VStack([
+        rightHeader,
+        ui.Divider(),
+        ui.ScrollView(roomListBox).Flex()
+    ]).Gap(10).Padding(16)).Radius(0).Border(theme.Border, 1).Flex();
+
+    root.Add(ui.HStack([leftCol, rightCol]).Flex());
+    return root;
 }
 
 def SeriesColor(series: string): core.Color {
@@ -116,18 +232,18 @@ def MakePackCard(
 ): core.Widget {
     var sc = SeriesColor(pack.Series);
     var head = ui.HStack([
-        ui.Label("[" + types.SeriesLabel(pack.Series) + "] " + pack.Name).Color(sc).FontSize(16),
-        ui.Label("(" + text.FormatInt(pack.TotalCards()) + " 张)").Muted().FontSize(13),
+        ui.Label("[" + types.SeriesLabel(pack.Series) + "] " + pack.Name).Color(sc).FontSize(18),
+        ui.Label("(" + text.FormatInt(pack.TotalCards()) + " 张)").Muted().FontSize(15),
         ui.Spacer(),
-        ui.Label(badgeText).Color(badgeColor).FontSize(13)
+        ui.Label(badgeText).Color(badgeColor).FontSize(15)
     ]).Gap(8).CrossAlign(core.Align.Center);
 
     var contents = FormatPackContents(registry, pack);
     var box = ui.VStack([
         head,
-        ui.Label(pack.Desc).Muted().FontSize(12).Wrap(true),
-        ui.Label(contents).FontSize(12).Wrap(true)
-    ]).Gap(4).PaddingXY(12, 10);
+        ui.Label(pack.Desc).Muted().FontSize(14).Wrap(true),
+        ui.Label(contents).FontSize(14).Wrap(true)
+    ]).Gap(5).PaddingXY(12, 10);
 
     return ui.Panel(box)
         .Background(theme.Surface)
@@ -169,18 +285,18 @@ export def BuildPoolScreen(
 
     // Header
     var header = ui.HStack([
-        ui.Label("局外牌库配置（合集模式）").FontSize(22).Color(theme.Accent),
-        ui.Label("已选 " + text.FormatInt(selectedPackIds.Length) + " 个合集 · 共 " + text.FormatInt(expanded.Length) + " 张牌").Muted().FontSize(14),
+        ui.Label("局外牌库配置（合集模式）").FontSize(24).Color(theme.Accent),
+        ui.Label("已选 " + text.FormatInt(selectedPackIds.Length) + " 个合集 · 共 " + text.FormatInt(expanded.Length) + " 张牌").Muted().FontSize(16),
         ui.Spacer(),
-        ui.Button("恢复默认", @[onAction](): void { onAction("pool_reset", 0); }).Width(105).Height(36),
-        ui.Button("保存牌库", @[onAction](): void { onAction("pool_save", 0); }).Primary().Width(105).Height(36),
-        ui.Button("返回主界面", @[onAction](): void { onAction("menu", 0); }).Width(112).Height(36)
+        ui.Button("恢复默认", @[onAction](): void { onAction("pool_reset", 0); }).Width(116).Height(40),
+        ui.Button("保存牌库", @[onAction](): void { onAction("pool_save", 0); }).Primary().Width(116).Height(40),
+        ui.Button("返回主界面", @[onAction](): void { onAction("menu", 0); }).Width(124).Height(40)
     ]).Gap(10).CrossAlign(core.Align.Center).PaddingXY(18, 10);
 
     // LEFT COLUMN: Current Pool (selected packs - click any pack to remove)
     var leftList = ui.VStack([]).Gap(8).Padding(10);
     if (selectedPackIds.Length == 0) {
-        leftList.Add(ui.Label("牌库为空，请点击右侧合集加入牌库！").Muted().FontSize(14).Wrap(true));
+        leftList.Add(ui.Label("牌库为空，请点击右侧合集加入牌库！").Muted().FontSize(16).Wrap(true));
     } else {
         for (var i = 0; i < selectedPackIds.Length; i += 1) {
             var p = registry.GetPack(selectedPackIds[i]);
@@ -193,18 +309,19 @@ export def BuildPoolScreen(
         }
     }
     var leftCol = ui.Panel(ui.VStack([
-        ui.Label("左侧：我的牌库（点击合集移出）").FontSize(16).Color(theme.Accent),
-        ui.Label(distStr).Muted().FontSize(12).Wrap(true),
+        ui.Label("左侧：我的牌库（点击合集移出）").FontSize(18).Color(theme.Accent),
+        ui.Label(distStr).Muted().FontSize(14).Wrap(true),
+        ui.Label("规则：同名英雄卡在牌库中最多保留 1 张，抽入牌组后不会再重复抽出。").Color(core.Color(0.88, 0.65, 1.0)).FontSize(13).Wrap(true),
         ui.Divider(),
         ui.ScrollView(leftList).Flex()
     ]).Gap(8).Padding(12)).Radius(0).Border(theme.Border, 1).Flex(46);
 
     // RIGHT COLUMN: All Packs with Series filter tabs (click any pack to add!)
     var filterBar = ui.HStack([
-        ui.Button("全部系列", @[onAction](): void { onAction("pool_filter", 0); }).Primary(seriesFilter == "all").Height(32).Width(92),
-        ui.Button("基础牌", @[onAction](): void { onAction("pool_filter", 1); }).Primary(seriesFilter == "core").Height(32).Width(84),
-        ui.Button("Agent软件", @[onAction](): void { onAction("pool_filter", 2); }).Primary(seriesFilter == "agent").Height(32).Width(104),
-        ui.Button("大事件", @[onAction](): void { onAction("pool_filter", 3); }).Primary(seriesFilter == "event").Height(32).Width(84),
+        ui.Button("全部系列", @[onAction](): void { onAction("pool_filter", 0); }).Primary(seriesFilter == "all").Height(36).Width(104),
+        ui.Button("基础牌", @[onAction](): void { onAction("pool_filter", 1); }).Primary(seriesFilter == "core").Height(36).Width(94),
+        ui.Button("Agent软件", @[onAction](): void { onAction("pool_filter", 2); }).Primary(seriesFilter == "agent").Height(36).Width(120),
+        ui.Button("大事件", @[onAction](): void { onAction("pool_filter", 3); }).Primary(seriesFilter == "event").Height(36).Width(94),
         ui.Spacer()
     ]).Gap(8);
 
@@ -229,7 +346,7 @@ export def BuildPoolScreen(
         ));
     }
     var rightCol = ui.Panel(ui.VStack([
-        ui.Label("右侧：全部卡牌合集（点击合集加入左侧牌库）").FontSize(16).Color(theme.Accent),
+        ui.Label("右侧：全部卡牌合集（点击合集加入左侧牌库）").FontSize(18).Color(theme.Accent),
         filterBar,
         ui.Divider(),
         ui.ScrollView(rightList).Flex()
@@ -240,7 +357,7 @@ export def BuildPoolScreen(
         ui.Divider()
     ]);
     if (notice != "") {
-        body.Add(ui.Panel(ui.Label("提示：" + notice).Color(core.Color(0.35, 0.95, 0.65)).FontSize(14)).Radius(0).Border(theme.Border, 0).PaddingXY(20, 6));
+        body.Add(ui.Panel(ui.Label("提示：" + notice).Color(core.Color(0.35, 0.95, 0.65)).FontSize(16)).Radius(0).Border(theme.Border, 0).PaddingXY(20, 6));
     }
     body.Add(ui.HStack([leftCol, rightCol]).Flex());
     return body;

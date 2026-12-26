@@ -48,8 +48,8 @@ export class EffectUnit {
 
 export class FighterState {
     var Side = 0;
-    var Hp = 30;
-    var MaxHp = 30;
+    var Hp = 45;
+    var MaxHp = 45;
     var Shield = 0;
     var Compute = 4;
     var MaxCompute = 4;
@@ -205,8 +205,8 @@ export class BattleEngine {
                 var deadId = vg.CardId;
                 var deadName = vg.Name;
                 defender.Vanguard = null;
-                defender.Discard.Add(deadId);
-                this.Emit("hero_defeated", defender.Side, deadId, deadName + " 被击败退场！");
+                defender.Banished.Add(deadId);
+                this.Emit("hero_defeated", defender.Side, deadId, deadName + " 被击败退场并除外！");
                 this.PromoteRandomVanguard(defender);
             }
         } else {
@@ -243,8 +243,8 @@ export class BattleEngine {
             h.Hp -= dmg;
             if (h.Hp <= 0) {
                 defender.Backline.RemoveAt(i);
-                defender.Discard.Add(h.CardId);
-                this.Emit("hero_defeated", defender.Side, h.CardId, h.Name + " 在范围打击中退场！");
+                defender.Banished.Add(h.CardId);
+                this.Emit("hero_defeated", defender.Side, h.CardId, h.Name + " 在范围打击中退场并除外！");
             }
         }
         // Heroes protect the player from AoE! Only hit player if no heroes were defending,
@@ -537,7 +537,20 @@ export class BattleEngine {
             f.MaxHp = cfg.InitialRoundHp;
             var src = deck0;
             if (s == 1) { src = deck1; }
-            for (var i = 0; i < src.Length; i += 1) { f.Deck.Add(src[i]); }
+            var seenHeroes: Array<string> = [];
+            for (var i = 0; i < src.Length; i += 1) {
+                var cid = src[i];
+                var cdef = this.registry.Get(cid);
+                if (cdef != null && cdef.Type == "hero") {
+                    var dup = false;
+                    for (var k = 0; k < seenHeroes.Length; k += 1) {
+                        if (seenHeroes[k] == cid) { dup = true; break; }
+                    }
+                    if (dup) { continue; }
+                    seenHeroes.Add(cid);
+                }
+                f.Deck.Add(cid);
+            }
             this.rng.Shuffle(f.Deck);
             this.fighters.Add(f);
         }

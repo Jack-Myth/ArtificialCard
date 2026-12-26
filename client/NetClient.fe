@@ -7,13 +7,13 @@ import matchMod from "../shared/MatchState";
 export class NetClient {
     var Connected = false;
     var LocalFallback = true;
-    var StatusText = "本地单人模式（未检测到服务端）";
+    var StatusText = "未连接服务器";
+    var PlayerId = "架构师";
     private var sock: network.Socket;
-    private var connecting = false;
     private var framing: proto.LineFraming;
     private var inbox: Array<object> = [];
 
-    // Local fallback match when server is not running
+    // Local fallback match for offline single-player mode
     private var localMatch: matchMod.MatchState;
     private var registry: reg.CardRegistry;
     private var pool: Array<string> = [];
@@ -31,28 +31,30 @@ export class NetClient {
     }
 
     def StartLocal() {
+        this.Close();
         this.LocalFallback = true;
         this.Connected = false;
-        this.StatusText = "本地权威模式（AI 陪练）";
+        this.StatusText = "本地单机模式（AI 陪练）";
         this.localMatch = matchMod.MatchState(this.registry);
-        this.localMatch.Players[0].Name = "架构师（你）";
+        this.localMatch.Players[0].Name = this.PlayerId;
         this.localMatch.Players[1].Name = "AI 对手";
         this.localMatch.SetPlayerPool(0, this.pool);
         this.localMatch.SetPlayerPool(1, this.pool);
         this.inbox.Add(this.localMatch.BuildSyncMessage(0));
     }
 
-    def TryConnect(host: string, port: number, mode: string, playerName: string): bool {
+    def ConnectServer(host: string, port: number, playerId: string): bool {
         this.Close();
+        if (playerId != "") { this.PlayerId = playerId; }
         try {
             var s = network.CreateTcp("ipv4");
             var done = network.Connect(s, host, port);
             if (!done) {
-                var p = network.Poll(s, false, true, 250);
+                var p = network.Poll(s, false, true, 500);
                 if (!p.Writable || !network.FinishConnect(s)) {
                     network.Close(s);
                     this.Connected = false;
-                    this.StatusText = "连接失败：" + host;
+                    this.StatusText = "无法连接到服务器";
                     return false;
                 }
             }
@@ -60,15 +62,54 @@ export class NetClient {
             this.Connected = true;
             this.LocalFallback = false;
             this.framing.Buffer = "";
-            if (mode == "pvp") { this.StatusText = "已连入服务端（PVP 联机）"; }
-            else { this.StatusText = "已连入服务端（联机 AI 房）"; }
-            this.Send({ type: "join", mode: mode, name: playerName, pool: this.pool });
+            this.StatusText = "已连接服务器 (" + this.PlayerId + ")";
+            this.Send({ type: "hello", playerId: this.PlayerId, pool: this.pool });
             return true;
         } catch (err) {
             this.Connected = false;
-            this.StatusText = "连接失败：" + err.message;
+            this.StatusText = "无法连接到服务器";
             return false;
         }
+    }
+
+    def UpdateIdentity(playerId: string) {
+        if (playerId != "") { this.PlayerId = playerId; }
+        if (!this.Connected || this.LocalFallback) { return; }
+        this.StatusText = "已连接服务器 (" + this.PlayerId + ")";
+        this.Send({ type: "hello", playerId: this.PlayerId, pool: this.pool });
+    }
+
+    def RequestRoomList() {
+        if (!this.Connected || this.LocalFallback) { return; }
+        this.Send({ type: "list_rooms" });
+    }
+
+    def CreateRoom(roomName: string, isBot: bool, playerId: string) {
+        if (playerId != "") { this.PlayerId = playerId; }
+        if (!this.Connected || this.LocalFallback) { return; }
+        this.Send({
+            type: "create_room",
+            roomName: roomName,
+            isBot: isBot,
+            playerId: this.PlayerId,
+            pool: this.pool
+        });
+    }
+
+    def JoinRoom(roomId: number, playerId: string) {
+        if (playerId != "") { this.PlayerId = playerId; }
+        if (!this.Connected || this.LocalFallback) { return; }
+        this.Send({
+            type: "join_room",
+            roomId: roomId,
+            playerId: this.PlayerId,
+            pool: this.pool
+        });
+    }
+
+    def LeaveRoom() {
+        if (!this.Connected || this.LocalFallback) { return; }
+        this.Send({ type: "leave_room" });
     }
 
     def Send(msg: object) {
@@ -81,11 +122,13 @@ export class NetClient {
             var ok = proto.SendAll(this.sock, proto.EncodePacket(msg));
             if (!ok) {
                 this.Connected = false;
-                this.StatusText = "与服务端断开，已切换本地模式";
+                this.StatusText = "与服务器断开连接";
+                this.inbox.Add({ type: "disconnected", message: "与服务器断开连接，请重新连接。" });
             }
         } catch (err) {
             this.Connected = false;
-            this.StatusText = "网络异常：" + err.message;
+            this.StatusText = "与服务器断开连接";
+            this.inbox.Add({ type: "disconnected", message: "与服务器断开连接，请重新连接。" });
         }
     }
 
@@ -133,7 +176,8 @@ export class NetClient {
                 if (chunk != null) {
                     if (chunk.Length == 0) {
                         this.Connected = false;
-                        this.StatusText = "服务端已断开";
+                        this.StatusText = "与服务器断开连接";
+                        this.inbox.Add({ type: "disconnected", message: "与服务器断开连接，请重新连接。" });
                     } else {
                         this.framing.Append(chunk.ToString());
                         var msgs = this.framing.PopMessages();
@@ -142,7 +186,8 @@ export class NetClient {
                 }
             } catch (err) {
                 this.Connected = false;
-                this.StatusText = "连接中断";
+                this.StatusText = "与服务器断开连接";
+                this.inbox.Add({ type: "disconnected", message: "与服务器断开连接，请重新连接。" });
             }
         }
         var res: Array<object> = [];
@@ -156,5 +201,6 @@ export class NetClient {
             network.Close(this.sock);
             this.sock = null;
         }
+        this.Connected = false;
     }
 }

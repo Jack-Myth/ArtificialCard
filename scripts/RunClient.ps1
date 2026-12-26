@@ -1,6 +1,5 @@
 param(
-    [string]$Mode = "menu",
-    [string]$HostAddr = "127.0.0.1"
+    [string]$Mode = "menu"
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -9,7 +8,7 @@ $env:RENDERKIT_ROOT = Join-Path $root "vendor\RenderKit"
 $env:RENDERKIT_ASSETS = Join-Path $root "assets"
 Push-Location $root
 try {
-    & $fe run "client\Main.fe" -- $Mode $HostAddr
+    & $fe run "client\Main.fe" -- $Mode
 } finally {
     Pop-Location
 }

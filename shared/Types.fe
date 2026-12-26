@@ -43,7 +43,7 @@ export class IntensityLevel {
 
 export class GameConfig {
     var InitialStamina = 50;
-    var InitialRoundHp = 30;
+    var InitialRoundHp = 45;
     var MaxDeckSize = 16;
     var InitialCompute = 4;
     var ComputePerTurn = 1;

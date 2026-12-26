@@ -1,3 +1,4 @@
+import math;
 import window;
 import render;
 import collections;
@@ -23,6 +24,11 @@ export class UiWindow extend core.Widget {
     var IsPrimary: bool = false;
     var Minimized: bool = false;
     var Closed: bool = false;
+    var AutoScaleEnabled: bool = false;
+    var ScaleRefWidth: number = 0;
+    var ScaleRefHeight: number = 0;
+    var MinUserScale: number = 0.65;
+    var MaxUserScale: number = 2.5;
 
     private var onClose: dynamic = null;
     private var onDropFile: dynamic = null;
@@ -92,6 +98,44 @@ export class UiWindow extend core.Widget {
 
     def RequestRedraw(): void {
         if (this.Context != null) { this.Context.RequestRedraw(); }
+    }
+
+    def SetUserScale(scale: number): UiWindow {
+        this.AutoScaleEnabled = false;
+        var s = scale;
+        if (s <= 0) { s = 1; }
+        if (this.Context != null && this.Context.UserScale != s) {
+            this.Context.UserScale = s;
+            this.Context.RequestLayout();
+        }
+        return this;
+    }
+
+    def SetAutoScale(refWidth: number, refHeight: number, minScale: number = 0.65, maxScale: number = 2.5): UiWindow {
+        if (refWidth <= 0 || refHeight <= 0) { throw Error("Reference scale size must be positive"); }
+        this.AutoScaleEnabled = true;
+        this.ScaleRefWidth = refWidth;
+        this.ScaleRefHeight = refHeight;
+        this.MinUserScale = minScale;
+        this.MaxUserScale = maxScale;
+        if (this.Context != null) {
+            this.UpdateAutoScale(this.SurfaceWidth(), this.SurfaceHeight());
+        }
+        return this;
+    }
+
+    def UpdateAutoScale(pixelW: number, pixelH: number): void {
+        if (!this.AutoScaleEnabled || this.Context == null || pixelW <= 0 || pixelH <= 0) { return; }
+        if (this.ScaleRefWidth <= 0 || this.ScaleRefHeight <= 0) { return; }
+        var ds = this.Context.DisplayScale;
+        if (ds <= 0) { ds = 1; }
+        var sx = (pixelW / ds) / this.ScaleRefWidth;
+        var sy = (pixelH / ds) / this.ScaleRefHeight;
+        var next = math.Clamp(math.Min(sx, sy), this.MinUserScale, this.MaxUserScale);
+        if (math.Abs(this.Context.UserScale - next) > 0.001) {
+            this.Context.UserScale = next;
+            this.Context.RequestLayout();
+        }
     }
 
     def IsOpen(): bool {
@@ -299,6 +343,7 @@ export class UiWindow extend core.Widget {
                 this.Target.Resize(metrics.PixelWidth, metrics.PixelHeight);
             }
         }
+        this.UpdateAutoScale(metrics.PixelWidth, metrics.PixelHeight);
         this.Context.RequestLayout();
     }
 

@@ -1,0 +1,13 @@
+[ArtificialCard Server] Running persistent lobby backend on 0.0.0.0:19527
+[ArtificialCard Server] Loaded 49 cards.
+[Server] Client #1 connected.
+[Server] Client #2 connected.
+[Server] Client #1 identified as [CatgirlHost]
+[Server] Client #2 identified as [ChallengerB]
+[Server] PVP Room #1 (喵喵AI娘擂台) created by CatgirlHost
+[Server] PVP Room #1 started: CatgirlHost vs ChallengerB
+[Server] Room #1 ended (player left).
+[Server] Client #2 (ChallengerB) disconnected.
+[Server] Client #1 (CatgirlHost) disconnected.
+[Server] Client #3 connected.
+[Server] Client #3 identified as [架构师]

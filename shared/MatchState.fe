@@ -78,7 +78,16 @@ export class MatchState {
     def SetPlayerPool(side: number, pool: Array<string>) {
         var p = this.Players[side];
         p.Pool.SetLength(0);
-        for (var i = 0; i < pool.Length; i += 1) { p.Pool.Add(pool[i]); }
+        var seenHeroes: Array<string> = [];
+        for (var i = 0; i < pool.Length; i += 1) {
+            var cid = pool[i];
+            var cdef = this.Registry.Get(cid);
+            if (cdef != null && cdef.Type == "hero") {
+                if (this.HasCardInList(seenHeroes, cid)) { continue; }
+                seenHeroes.Add(cid);
+            }
+            p.Pool.Add(cid);
+        }
         // Give 4 starter white/green cards into deck so round 1 is playable even before drawing
         p.Deck.SetLength(0);
         var starter = 0;
@@ -105,21 +114,90 @@ export class MatchState {
         return 0;
     }
 
-    private def PickCardFromPoolByRarity(pool: Array<string>, targetRarityIdx: number): string {
+    private def HasCardInList(list: Array<string>, cardId: string): bool {
+        for (var i = 0; i < list.Length; i += 1) {
+            if (list[i] == cardId) { return true; }
+        }
+        return false;
+    }
+
+    private def IsDuplicateHero(deck: Array<string>, extra: Array<string>, cardId: string): bool {
+        var c = this.Registry.Get(cardId);
+        if (c == null || c.Type != "hero") { return false; }
+        if (this.HasCardInList(deck, cardId)) { return true; }
+        if (extra != null && this.HasCardInList(extra, cardId)) { return true; }
+        return false;
+    }
+
+    def CountHeroesInDeck(deck: Array<string>): number {
+        var cnt = 0;
+        for (var i = 0; i < deck.Length; i += 1) {
+            var c = this.Registry.Get(deck[i]);
+            if (c != null && c.Type == "hero") { cnt += 1; }
+        }
+        return cnt;
+    }
+
+    private def PickCardFromPoolByRarity(pool: Array<string>, targetRarityIdx: number, deck: Array<string>, extraExcluded: Array<string>): string {
         var order = types.RarityOrder();
-        // Downward fallback if no cards of target rarity exist in pool
+        var heroCount = this.CountHeroesInDeck(deck);
+        // Each hero already in deck reduces hero draw chance by 12.5% (125 permille); >= 8 heroes -> 0%
+        var keepHeroPermille = math.Max(0, 1000 - heroCount * 125);
+        var allowHero = keepHeroPermille > 0;
+
+        // Downward fallback if no eligible cards of target rarity exist in pool
         for (var r = targetRarityIdx; r >= 0; r -= 1) {
             var targetName = order[r];
-            var candidates: Array<string> = [];
+            var allCandidates: Array<string> = [];
+            var nonHeroCandidates: Array<string> = [];
             for (var i = 0; i < pool.Length; i += 1) {
                 var c = this.Registry.Get(pool[i]);
-                if (c != null && c.Rarity == targetName) { candidates.Add(c.Id); }
+                if (c == null || c.Rarity != targetName) { continue; }
+                if (c.Type == "hero") {
+                    if (allowHero && !this.IsDuplicateHero(deck, extraExcluded, c.Id)) {
+                        allCandidates.Add(c.Id);
+                    }
+                } else {
+                    allCandidates.Add(c.Id);
+                    nonHeroCandidates.Add(c.Id);
+                }
             }
-            if (candidates.Length > 0) {
-                return this.rng.Choice(candidates) as string;
+            if (allCandidates.Length == 0) { continue; }
+
+            var chosen = this.rng.Choice(allCandidates) as string;
+            var chosenDef = this.Registry.Get(chosen);
+            if (chosenDef != null && chosenDef.Type == "hero" && keepHeroPermille < 1000) {
+                if (this.rng.Range(0, 1000) < keepHeroPermille) {
+                    return chosen;
+                }
+                // Hero suppressed by hero-count penalty: replace with non-hero card
+                if (nonHeroCandidates.Length > 0) {
+                    return this.rng.Choice(nonHeroCandidates) as string;
+                }
+                // No non-hero at this rarity: continue downward looking only for non-hero cards
+                allowHero = false;
+                continue;
+            }
+            return chosen;
+        }
+
+        // Fallback: prefer non-hero cards across the whole pool
+        var nonHeroFallback: Array<string> = [];
+        var anyFallback: Array<string> = [];
+        for (var i = 0; i < pool.Length; i += 1) {
+            var cid = pool[i];
+            var cdef = this.Registry.Get(cid);
+            if (cdef != null && cdef.Type == "hero") {
+                if (keepHeroPermille > 0 && !this.IsDuplicateHero(deck, extraExcluded, cid)) {
+                    anyFallback.Add(cid);
+                }
+            } else {
+                nonHeroFallback.Add(cid);
+                anyFallback.Add(cid);
             }
         }
-        if (pool.Length > 0) { return this.rng.Choice(pool) as string; }
+        if (nonHeroFallback.Length > 0) { return this.rng.Choice(nonHeroFallback) as string; }
+        if (anyFallback.Length > 0) { return this.rng.Choice(anyFallback) as string; }
         return "";
     }
 
@@ -135,7 +213,7 @@ export class MatchState {
         p.PendingOffer.SetLength(0);
         for (var k = 0; k < 3; k += 1) {
             var rIdx = this.RollRarityIndex();
-            var picked = this.PickCardFromPoolByRarity(p.Pool, rIdx);
+            var picked = this.PickCardFromPoolByRarity(p.Pool, rIdx, p.Deck, p.PendingOffer);
             if (picked != "") { p.PendingOffer.Add(picked); }
         }
         return "";
@@ -145,11 +223,20 @@ export class MatchState {
         if (this.Phase != "prep") { return "当前不是整备阶段"; }
         var p = this.Players[side];
         if (offerIdx < 0 || offerIdx >= p.PendingOffer.Length) { return "无效的选项"; }
+        var chosen = p.PendingOffer[offerIdx];
+        var chosenDef = this.Registry.Get(chosen);
+        if (chosenDef != null && chosenDef.Type == "hero") {
+            if (this.HasCardInList(p.Deck, chosen)) {
+                return "同名英雄卡 [" + chosenDef.Name + "] 只能携带 1 张！";
+            }
+            if (this.CountHeroesInDeck(p.Deck) >= 8) {
+                return "牌组中英雄牌已达上限（8 张），无法再携带更多英雄！";
+            }
+        }
         var maxDeck = this.Registry.Config.MaxDeckSize;
         if (p.Deck.Length >= maxDeck) {
             return "牌组已达上限（" + text.FormatInt(maxDeck) + " 张），请先在左侧牌组列表移出一张旧牌！";
         }
-        var chosen = p.PendingOffer[offerIdx];
         p.Deck.Add(chosen);
         p.PendingOffer.SetLength(0);
         return "";
@@ -177,16 +264,23 @@ export class MatchState {
         while (bot.Diamonds > 0) {
             var err = this.RequestDrawOffer(side);
             if (err != "") { break; }
-            // Bot prefers highest rarity card among the 3 offers
-            var bestIdx = 0;
+            // Bot prefers highest rarity eligible card among the 3 offers (respecting unique hero rule)
+            var bestIdx = -1;
             var bestScore = -1;
+            var noExtra: Array<string> = [];
             for (var i = 0; i < bot.PendingOffer.Length; i += 1) {
-                var c = this.Registry.Get(bot.PendingOffer[i]);
+                var cid = bot.PendingOffer[i];
+                if (this.IsDuplicateHero(bot.Deck, noExtra, cid)) { continue; }
+                var c = this.Registry.Get(cid);
                 if (c != null) {
                     var score = types.RarityIndex(c.Rarity) * 10;
                     if (c.Type == "hero") { score += 5; }
                     if (score > bestScore) { bestScore = score; bestIdx = i; }
                 }
+            }
+            if (bestIdx < 0) {
+                this.SkipOffer(side);
+                continue;
             }
             // If bot deck is at cap, drop its lowest-rarity card first
             if (bot.Deck.Length >= this.Registry.Config.MaxDeckSize) {

@@ -199,6 +199,7 @@ export class UiContext {
     var NeedsRedraw: bool = true;
     var AnimationFrameRequested: bool = false;
     var DisplayScale: number = 1;
+    var UserScale: number = 1;
     var LayoutClip: Rect = null;
     var PixelsPerWindowX: number = 1;
     var PixelsPerWindowY: number = 1;
@@ -212,7 +213,9 @@ export class UiContext {
         this.Theme = theme;
     }
 
-    def Px(logical: number): number { return logical * this.DisplayScale; }
+    def EffectiveScale(): number { return this.DisplayScale * this.UserScale; }
+
+    def Px(logical: number): number { return logical * this.DisplayScale * this.UserScale; }
 
     def StrokeWidth(logical: number): number {
         if (logical <= 0) { return 0; }
