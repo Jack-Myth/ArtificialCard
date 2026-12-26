@@ -1,0 +1,575 @@
+import math;
+import types from "./Types";
+import reg from "./CardRegistry";
+
+export class HeroUnit {
+    var CardId = "";
+    var Name = "";
+    var Rarity = "purple";
+    var Hp = 10;
+    var MaxHp = 10;
+    var Shield = 0;
+    var EffectKind = "";
+    var Value = 0;
+    var SecondaryValue = 0;
+
+    def ToSnapshot(): object {
+        return {
+            cardId: this.CardId,
+            name: this.Name,
+            rarity: this.Rarity,
+            hp: this.Hp,
+            maxHp: this.MaxHp,
+            shield: this.Shield
+        };
+    }
+}
+
+export class EffectUnit {
+    var CardId = "";
+    var Name = "";
+    var Rarity = "green";
+    var RemainingTurns = 1;
+    var Banish = false;
+    var EffectKind = "";
+    var Value = 0;
+    var SecondaryValue = 0;
+
+    def ToSnapshot(): object {
+        return {
+            cardId: this.CardId,
+            name: this.Name,
+            rarity: this.Rarity,
+            turns: this.RemainingTurns,
+            banish: this.Banish
+        };
+    }
+}
+
+export class FighterState {
+    var Side = 0;
+    var Hp = 30;
+    var MaxHp = 30;
+    var Shield = 0;
+    var Compute = 4;
+    var MaxCompute = 4;
+    var Deck: Array<string> = [];
+    var Hand: Array<string> = [];
+    var Discard: Array<string> = [];
+    var Banished: Array<string> = [];
+    var Vanguard: HeroUnit;
+    var Backline: Array<HeroUnit> = [];
+    var Effects: Array<EffectUnit> = [];
+
+    def HeroCount(): number {
+        var c = this.Backline.Length;
+        if (this.Vanguard != null) { c += 1; }
+        return c;
+    }
+
+    def DamageBonus(): number {
+        var bonus = 0;
+        for (var i = 0; i < this.Effects.Length; i += 1) {
+            var e = this.Effects[i];
+            if (e.EffectKind == "damage_boost") { bonus += e.Value; }
+            else if (e.EffectKind == "singularity_aura") { bonus += 4; }
+            else if (e.EffectKind == "cot_aura") { bonus += e.SecondaryValue; }
+            else if (e.EffectKind == "epoch_aura") { bonus += e.SecondaryValue; }
+            else if (e.EffectKind == "transformer_aura") { bonus += e.Value; }
+        }
+        return bonus;
+    }
+
+    def ToSnapshot(): object {
+        var vg: object = null;
+        if (this.Vanguard != null) { vg = this.Vanguard.ToSnapshot(); }
+        var back: Array<object> = [];
+        for (var i = 0; i < this.Backline.Length; i += 1) {
+            back.Add(this.Backline[i].ToSnapshot());
+        }
+        var effs: Array<object> = [];
+        for (var i = 0; i < this.Effects.Length; i += 1) {
+            effs.Add(this.Effects[i].ToSnapshot());
+        }
+        var handCopy: Array<string> = [];
+        for (var i = 0; i < this.Hand.Length; i += 1) {
+            handCopy.Add(this.Hand[i]);
+        }
+        return {
+            side: this.Side,
+            hp: this.Hp,
+            maxHp: this.MaxHp,
+            shield: this.Shield,
+            compute: this.Compute,
+            maxCompute: this.MaxCompute,
+            deckCount: this.Deck.Length,
+            handCount: this.Hand.Length,
+            hand: handCopy,
+            discardCount: this.Discard.Length,
+            banishedCount: this.Banished.Length,
+            vanguard: vg,
+            backline: back,
+            effects: effs
+        };
+    }
+}
+
+export class BattleResult {
+    var Winner = 0;
+    var FirstSide = 0;
+    var Turns = 0;
+    var FinalHp0 = 0;
+    var FinalHp1 = 0;
+    var Played0: Array<string> = [];
+    var Played1: Array<string> = [];
+    var Events: Array<object> = [];
+}
+
+export class BattleEngine {
+    private var registry: reg.CardRegistry;
+    private var rng: math.RandomGenerator;
+    private var fighters: Array<FighterState> = [];
+    private var played0: Array<string> = [];
+    private var played1: Array<string> = [];
+    private var events: Array<object> = [];
+    private var currentTurn = 0;
+
+    def BattleEngine(registry: reg.CardRegistry, seed: number = 0) {
+        this.registry = registry;
+        if (seed > 0) { this.rng = math.Random.Create(seed); }
+        else { this.rng = math.Random.Create(); }
+    }
+
+    private def Emit(kind: string, side: number, cardId: string, textMsg: string, amount = 0) {
+        this.events.Add({
+            turn: this.currentTurn,
+            kind: kind,
+            side: side,
+            cardId: cardId,
+            amount: amount,
+            text: textMsg,
+            p0: this.fighters[0].ToSnapshot(),
+            p1: this.fighters[1].ToSnapshot()
+        });
+    }
+
+    private def RefillDeckIfEmpty(f: FighterState) {
+        if (f.Deck.Length == 0 && f.Discard.Length > 0) {
+            for (var i = 0; i < f.Discard.Length; i += 1) {
+                f.Deck.Add(f.Discard[i]);
+            }
+            f.Discard.SetLength(0);
+            this.rng.Shuffle(f.Deck);
+            this.Emit("reshuffle", f.Side, "", "弃牌堆已洗回牌组（除外区不返回）", f.Deck.Length);
+        }
+    }
+
+    private def DrawCards(f: FighterState, count: number) {
+        // Rule: if deck has fewer than `count` cards, draw only what remains (do not refill mid-draw).
+        this.RefillDeckIfEmpty(f);
+        var drawn = 0;
+        while (drawn < count && f.Deck.Length > 0) {
+            var idx = f.Deck.Length - 1;
+            var cardId = f.Deck[idx];
+            f.Deck.RemoveAt(idx);
+            f.Hand.Add(cardId);
+            drawn += 1;
+        }
+        if (drawn > 0) {
+            this.Emit("draw", f.Side, "", "抽取手牌", drawn);
+        }
+    }
+
+    private def PromoteRandomVanguard(defender: FighterState) {
+        if (defender.Vanguard != null || defender.Backline.Length == 0) { return; }
+        var pickIdx = this.rng.Int(0, defender.Backline.Length - 1);
+        var promoted = defender.Backline[pickIdx];
+        defender.Backline.RemoveAt(pickIdx);
+        defender.Vanguard = promoted;
+        this.Emit("vanguard_promote", defender.Side, promoted.CardId, promoted.Name + " 顶替进入先锋区！");
+    }
+
+    private def ApplyDamageToUnit(defender: FighterState, rawDamage: number, pierce: bool, sourceSide: number, cardId: string) {
+        if (rawDamage <= 0 || defender.Hp <= 0) { return; }
+        if (defender.Vanguard != null) {
+            var vg = defender.Vanguard;
+            var dmg = rawDamage;
+            if (!pierce && vg.Shield > 0) {
+                var absorbed = math.Min(vg.Shield, dmg);
+                vg.Shield -= absorbed;
+                dmg -= absorbed;
+            }
+            vg.Hp -= dmg;
+            this.Emit("damage_hero", defender.Side, vg.CardId, vg.Name + " 承受伤害", rawDamage);
+            if (vg.Hp <= 0) {
+                var deadId = vg.CardId;
+                var deadName = vg.Name;
+                defender.Vanguard = null;
+                defender.Discard.Add(deadId);
+                this.Emit("hero_defeated", defender.Side, deadId, deadName + " 被击败退场！");
+                this.PromoteRandomVanguard(defender);
+            }
+        } else {
+            this.ApplyDamageToPlayer(defender, rawDamage, pierce, cardId);
+        }
+    }
+
+    private def ApplyDamageToPlayer(defender: FighterState, rawDamage: number, pierce: bool, cardId: string) {
+        if (rawDamage <= 0 || defender.Hp <= 0) { return; }
+        var dmg = rawDamage;
+        if (!pierce && defender.Shield > 0) {
+            var absorbed = math.Min(defender.Shield, dmg);
+            defender.Shield -= absorbed;
+            dmg -= absorbed;
+        }
+        defender.Hp = math.Max(0, defender.Hp - dmg);
+        this.Emit("damage_player", defender.Side, cardId, "玩家本体承受伤害", rawDamage);
+    }
+
+    private def ApplyDamageAll(defender: FighterState, rawDamage: number, pierce: bool, sourceSide: number, cardId: string, splashPlayer: bool = false) {
+        var hadHero = defender.HeroCount() > 0;
+        if (defender.Vanguard != null) {
+            this.ApplyDamageToUnit(defender, rawDamage, pierce, sourceSide, cardId);
+        }
+        // Hit backline heroes (iterate backward in case any die)
+        for (var i = defender.Backline.Length - 1; i >= 0; i -= 1) {
+            var h = defender.Backline[i];
+            var dmg = rawDamage;
+            if (!pierce && h.Shield > 0) {
+                var absorbed = math.Min(h.Shield, dmg);
+                h.Shield -= absorbed;
+                dmg -= absorbed;
+            }
+            h.Hp -= dmg;
+            if (h.Hp <= 0) {
+                defender.Backline.RemoveAt(i);
+                defender.Discard.Add(h.CardId);
+                this.Emit("hero_defeated", defender.Side, h.CardId, h.Name + " 在范围打击中退场！");
+            }
+        }
+        // Heroes protect the player from AoE! Only hit player if no heroes were defending,
+        // or deal reduced shockwave for rare Singularity finishers.
+        if (!hadHero) {
+            this.ApplyDamageToPlayer(defender, rawDamage, pierce, cardId);
+        } else if (splashPlayer) {
+            var shock = math.Max(1, math.Floor(rawDamage * 0.4));
+            this.ApplyDamageToPlayer(defender, shock, pierce, cardId);
+        }
+    }
+
+    private def GiveShield(f: FighterState, amount: number, cardId: string) {
+        if (amount <= 0) { return; }
+        if (f.Vanguard != null) {
+            f.Vanguard.Shield += amount;
+            this.Emit("shield", f.Side, f.Vanguard.CardId, f.Vanguard.Name + " 获得护盾", amount);
+        } else {
+            f.Shield += amount;
+            this.Emit("shield", f.Side, cardId, "本体获得护盾", amount);
+        }
+    }
+
+    private def HealAlly(f: FighterState, amount: number, cardId: string) {
+        if (amount <= 0) { return; }
+        f.Hp = math.Min(f.MaxHp, f.Hp + amount);
+        if (f.Vanguard != null) {
+            f.Vanguard.Hp = math.Min(f.Vanguard.MaxHp, f.Vanguard.Hp + amount);
+        }
+        for (var i = 0; i < f.Backline.Length; i += 1) {
+            f.Backline[i].Hp = math.Min(f.Backline[i].MaxHp, f.Backline[i].Hp + amount);
+        }
+        this.Emit("heal", f.Side, cardId, "己方恢复生命", amount);
+    }
+
+    private def ResolveNormalCard(attacker: FighterState, defender: FighterState, c: types.CardDef) {
+        var bonus = attacker.DamageBonus();
+        if (c.EffectKind == "damage") {
+            this.ApplyDamageToUnit(defender, c.Value + bonus, false, attacker.Side, c.Id);
+        } else if (c.EffectKind == "pierce_damage") {
+            this.ApplyDamageToUnit(defender, c.Value + bonus, true, attacker.Side, c.Id);
+        } else if (c.EffectKind == "direct_player") {
+            this.ApplyDamageToPlayer(defender, c.Value + bonus, false, c.Id);
+        } else if (c.EffectKind == "damage_all") {
+            this.ApplyDamageAll(defender, c.Value + bonus, false, attacker.Side, c.Id);
+        } else if (c.EffectKind == "singularity_blast") {
+            this.ApplyDamageAll(defender, c.Value + bonus, true, attacker.Side, c.Id, true);
+        } else if (c.EffectKind == "shield") {
+            this.GiveShield(attacker, c.Value, c.Id);
+        } else if (c.EffectKind == "heal_all") {
+            this.HealAlly(attacker, c.Value, c.Id);
+        } else if (c.EffectKind == "damage_and_shield") {
+            this.ApplyDamageToUnit(defender, c.Value + bonus, false, attacker.Side, c.Id);
+            this.GiveShield(attacker, c.SecondaryValue, c.Id);
+        } else if (c.EffectKind == "damage_and_heal") {
+            this.ApplyDamageToUnit(defender, c.Value + bonus, false, attacker.Side, c.Id);
+            this.HealAlly(attacker, c.SecondaryValue, c.Id);
+        } else if (c.EffectKind == "shield_and_heal") {
+            this.GiveShield(attacker, c.Value, c.Id);
+            this.HealAlly(attacker, c.SecondaryValue, c.Id);
+        } else if (c.EffectKind == "damage_double") {
+            this.ApplyDamageToUnit(defender, c.Value + bonus, false, attacker.Side, c.Id);
+            if (defender.Hp > 0) {
+                this.ApplyDamageToUnit(defender, c.Value + bonus, false, attacker.Side, c.Id);
+            }
+        } else if (c.EffectKind == "recoil_direct") {
+            this.ApplyDamageToUnit(defender, c.Value + bonus, false, attacker.Side, c.Id);
+            this.ApplyDamageToPlayer(attacker, c.SecondaryValue, true, c.Id);
+        } else if (c.EffectKind == "random_aoe") {
+            var lo = c.SecondaryValue;
+            var hi = c.Value;
+            if (lo > hi) { lo = 1; }
+            var dmg = this.rng.Int(lo, hi) + bonus;
+            this.ApplyDamageAll(defender, dmg, false, attacker.Side, c.Id);
+        } else if (c.EffectKind == "swarm_blast") {
+            this.ApplyDamageAll(defender, c.Value + bonus, false, attacker.Side, c.Id);
+            this.GiveShield(attacker, c.SecondaryValue, c.Id);
+        } else if (c.EffectKind == "random_damage") {
+            var lo = c.SecondaryValue;
+            var hi = c.Value;
+            if (lo > hi) { lo = 1; }
+            var dmg = this.rng.Int(lo, hi) + bonus;
+            this.ApplyDamageToUnit(defender, dmg, false, attacker.Side, c.Id);
+        }
+    }
+
+    private def RecordPlayed(side: number, cardId: string) {
+        if (side == 0) { this.played0.Add(cardId); }
+        else { this.played1.Add(cardId); }
+    }
+
+    private def TriggerHeroSkill(attacker: FighterState, defender: FighterState, h: HeroUnit) {
+        if (defender.Hp <= 0) { return; }
+        var bonus = attacker.DamageBonus();
+        this.Emit("hero_skill", attacker.Side, h.CardId, h.Name + " 触发技能！", h.Value);
+        if (h.EffectKind == "hero_perplexity") {
+            this.ApplyDamageToUnit(defender, h.Value + bonus, false, attacker.Side, h.CardId);
+            this.GiveShield(attacker, 2, h.CardId);
+        } else if (h.EffectKind == "hero_deepseek") {
+            this.ApplyDamageToUnit(defender, h.Value + bonus, true, attacker.Side, h.CardId);
+        } else if (h.EffectKind == "hero_kimi") {
+            this.ApplyDamageToUnit(defender, h.Value + bonus, false, attacker.Side, h.CardId);
+            this.HealAlly(attacker, h.SecondaryValue, h.CardId);
+        } else if (h.EffectKind == "hero_qwen") {
+            this.ApplyDamageAll(defender, h.Value + bonus, false, attacker.Side, h.CardId);
+        } else if (h.EffectKind == "hero_grok") {
+            this.ApplyDamageToUnit(defender, h.Value + bonus, false, attacker.Side, h.CardId);
+            this.ApplyDamageToPlayer(defender, h.SecondaryValue, true, h.CardId);
+        } else if (h.EffectKind == "hero_chatgpt") {
+            this.ApplyDamageToUnit(defender, h.Value + bonus, false, attacker.Side, h.CardId);
+            this.HealAlly(attacker, h.SecondaryValue, h.CardId);
+            this.GiveShield(attacker, h.SecondaryValue, h.CardId);
+        } else if (h.EffectKind == "hero_claude") {
+            this.GiveShield(attacker, h.Value, h.CardId);
+            this.ApplyDamageToUnit(defender, h.SecondaryValue + bonus, false, attacker.Side, h.CardId);
+        } else if (h.EffectKind == "hero_llama") {
+            this.ApplyDamageToUnit(defender, h.Value + bonus, false, attacker.Side, h.CardId);
+            this.HealAlly(attacker, h.SecondaryValue, h.CardId);
+        } else if (h.EffectKind == "hero_codex") {
+            this.ApplyDamageToUnit(defender, h.Value + bonus, true, attacker.Side, h.CardId);
+            this.GiveShield(attacker, h.SecondaryValue, h.CardId);
+        } else if (h.EffectKind == "hero_antigravity") {
+            this.ApplyDamageToUnit(defender, h.Value + bonus, false, attacker.Side, h.CardId);
+            if (defender.Hp > 0) {
+                this.ApplyDamageToUnit(defender, h.Value + bonus, false, attacker.Side, h.CardId);
+            }
+            this.GiveShield(attacker, h.SecondaryValue, h.CardId);
+        } else if (h.EffectKind == "hero_gemini") {
+            this.ApplyDamageToUnit(defender, h.Value + bonus, false, attacker.Side, h.CardId);
+            if (defender.Hp > 0) {
+                this.ApplyDamageToUnit(defender, h.Value + bonus, false, attacker.Side, h.CardId);
+            }
+        } else {
+            this.ApplyDamageToUnit(defender, h.Value + bonus, false, attacker.Side, h.CardId);
+        }
+    }
+
+    private def RunSideTurn(side: number, computeStep: number) {
+        var me = this.fighters[side];
+        var opp = this.fighters[1 - side];
+        var cfg = this.registry.Config;
+
+        // 1. Refill & scale compute points: first player starts at 4 (step 0), second player starts at 5 (step 1)
+        me.MaxCompute = math.Min(cfg.MaxCompute, cfg.InitialCompute + computeStep * cfg.ComputePerTurn);
+        me.Compute = me.MaxCompute;
+
+        // 2. Draw 3 cards (or remaining if < 3)
+        this.DrawCards(me, cfg.DrawPerTurn);
+
+        // 3. Auto-play cards in hand from left to right while compute allows.
+        // Remove each played card from me.Hand IMMEDIATELY before emitting so snapshots reflect live hand depletion!
+        var i = 0;
+        while (i < me.Hand.Length) {
+            if (opp.Hp <= 0) { break; }
+            var cardId = me.Hand[i];
+            var defCard = this.registry.Get(cardId);
+            if (defCard == null) {
+                me.Hand.RemoveAt(i);
+                continue;
+            }
+
+            if (defCard.Cost > me.Compute) {
+                i += 1;
+                continue;
+            }
+
+            if (defCard.Type == "hero") {
+                if (me.HeroCount() >= 3) {
+                    // Hero zone full: cannot play, stays in hand and discarded at end of turn
+                    this.Emit("hero_overflow", side, cardId, defCard.Name + " 因英雄区已满无法上场！");
+                    i += 1;
+                    continue;
+                }
+                me.Compute -= defCard.Cost;
+                me.Hand.RemoveAt(i);
+                this.RecordPlayed(side, cardId);
+                var h = HeroUnit();
+                h.CardId = defCard.Id;
+                h.Name = defCard.Name;
+                h.Rarity = defCard.Rarity;
+                h.Hp = defCard.Hp;
+                h.MaxHp = defCard.Hp;
+                h.EffectKind = defCard.EffectKind;
+                h.Value = defCard.Value;
+                h.SecondaryValue = defCard.SecondaryValue;
+                if (me.Vanguard == null) {
+                    me.Vanguard = h;
+                    this.Emit("deploy_hero", side, cardId, defCard.Name + " 部署至先锋区！");
+                } else {
+                    me.Backline.Add(h);
+                    this.Emit("deploy_hero", side, cardId, defCard.Name + " 部署至后排英雄区！");
+                }
+            } else if (defCard.Type == "effect") {
+                me.Compute -= defCard.Cost;
+                me.Hand.RemoveAt(i);
+                this.RecordPlayed(side, cardId);
+                var eff = EffectUnit();
+                eff.CardId = defCard.Id;
+                eff.Name = defCard.Name;
+                eff.Rarity = defCard.Rarity;
+                eff.RemainingTurns = math.Max(1, defCard.Duration);
+                eff.Banish = defCard.Banish;
+                eff.EffectKind = defCard.EffectKind;
+                eff.Value = defCard.Value;
+                eff.SecondaryValue = defCard.SecondaryValue;
+                me.Effects.Add(eff);
+                this.Emit("play_effect", side, cardId, "挂载效果牌：" + defCard.Name, eff.RemainingTurns);
+            } else {
+                me.Compute -= defCard.Cost;
+                me.Hand.RemoveAt(i);
+                this.RecordPlayed(side, cardId);
+                this.Emit("play_normal", side, cardId, "打出普通牌：" + defCard.Name);
+                this.ResolveNormalCard(me, opp, defCard);
+                if (defCard.Banish) {
+                    me.Banished.Add(cardId);
+                    this.Emit("banish", side, cardId, defCard.Name + " 已进入除外区");
+                } else {
+                    me.Discard.Add(cardId);
+                }
+            }
+        }
+
+        // 4. Trigger every alive hero's skill once per turn
+        if (opp.Hp > 0 && me.Vanguard != null) {
+            this.TriggerHeroSkill(me, opp, me.Vanguard);
+        }
+        for (var i = 0; i < me.Backline.Length; i += 1) {
+            if (opp.Hp <= 0) { break; }
+            this.TriggerHeroSkill(me, opp, me.Backline[i]);
+        }
+
+        // 5. Tick active effects & expire to Discard or Banish
+        for (var i = me.Effects.Length - 1; i >= 0; i -= 1) {
+            var e = me.Effects[i];
+            if (opp.Hp > 0) {
+                if (e.EffectKind == "regen_aura") {
+                    this.HealAlly(me, e.Value, e.CardId);
+                } else if (e.EffectKind == "burn_aura" || e.EffectKind == "singularity_aura") {
+                    this.ApplyDamageToUnit(opp, e.Value, false, side, e.CardId);
+                } else if (e.EffectKind == "cot_aura") {
+                    this.GiveShield(me, e.Value, e.CardId);
+                } else if (e.EffectKind == "cursor_aura") {
+                    this.ApplyDamageToUnit(opp, e.Value, true, side, e.CardId);
+                    this.GiveShield(me, e.SecondaryValue, e.CardId);
+                } else if (e.EffectKind == "fortress_aura") {
+                    this.GiveShield(me, e.Value, e.CardId);
+                    this.HealAlly(me, e.SecondaryValue, e.CardId);
+                } else if (e.EffectKind == "epoch_aura") {
+                    this.ApplyDamageAll(opp, e.Value, false, side, e.CardId);
+                } else if (e.EffectKind == "transformer_aura") {
+                    this.HealAlly(me, e.SecondaryValue, e.CardId);
+                }
+            }
+            e.RemainingTurns -= 1;
+            if (e.RemainingTurns <= 0) {
+                me.Effects.RemoveAt(i);
+                if (e.Banish) {
+                    me.Banished.Add(e.CardId);
+                    this.Emit("effect_banish", side, e.CardId, e.Name + " 回合耗尽并除外");
+                } else {
+                    me.Discard.Add(e.CardId);
+                    this.Emit("effect_expire", side, e.CardId, e.Name + " 回合耗尽并弃置");
+                }
+            }
+        }
+
+        // 6. Discard unplayed hand cards at end of turn (including overflow heroes)
+        if (cfg.DiscardUnplayedAtEndOfTurn && me.Hand.Length > 0) {
+            var dropped = me.Hand.Length;
+            for (var k = 0; k < me.Hand.Length; k += 1) {
+                me.Discard.Add(me.Hand[k]);
+            }
+            me.Hand.SetLength(0);
+            this.Emit("discard_hand", side, "", "回合结束，未打出的手牌已弃置", dropped);
+        }
+    }
+
+    def RunBattle(deck0: Array<string>, deck1: Array<string>): BattleResult {
+        var cfg = this.registry.Config;
+        this.fighters.SetLength(0);
+        this.events.SetLength(0);
+        this.played0.SetLength(0);
+        this.played1.SetLength(0);
+        this.currentTurn = 0;
+
+        for (var s = 0; s < 2; s += 1) {
+            var f = FighterState();
+            f.Side = s;
+            f.Hp = cfg.InitialRoundHp;
+            f.MaxHp = cfg.InitialRoundHp;
+            var src = deck0;
+            if (s == 1) { src = deck1; }
+            for (var i = 0; i < src.Length; i += 1) { f.Deck.Add(src[i]); }
+            this.rng.Shuffle(f.Deck);
+            this.fighters.Add(f);
+        }
+
+        // Randomize who goes first! First side starts Turn 1 with 4 compute; second side starts Turn 1 with 5 compute.
+        var firstSide = this.rng.Int(0, 1);
+        var secondSide = 1 - firstSide;
+        this.Emit("battle_start", firstSide, "", "自动战斗开始！随机判定先手（首回合 4 算力，后手 5 算力）");
+
+        // Opening hand: draw 1 card each
+        this.DrawCards(this.fighters[firstSide], cfg.OpeningHandSize);
+        this.DrawCards(this.fighters[secondSide], cfg.OpeningHandSize);
+
+        for (var turn = 1; turn <= cfg.MaxTurnsPerRound; turn += 1) {
+            this.currentTurn = turn;
+            this.RunSideTurn(firstSide, turn - 1);
+            if (this.fighters[secondSide].Hp <= 0) { break; }
+            this.RunSideTurn(secondSide, turn);
+            if (this.fighters[firstSide].Hp <= 0) { break; }
+        }
+
+        var res = BattleResult();
+        res.FirstSide = firstSide;
+        res.Turns = this.currentTurn;
+        res.FinalHp0 = this.fighters[0].Hp;
+        res.FinalHp1 = this.fighters[1].Hp;
+        res.Played0 = this.played0;
+        res.Played1 = this.played1;
+        if (res.FinalHp0 >= res.FinalHp1) { res.Winner = 0; }
+        else { res.Winner = 1; }
+        this.Emit("battle_end", res.Winner, "", "本轮战斗结束！", res.Winner);
+        res.Events = this.events;
+        return res;
+    }
+}

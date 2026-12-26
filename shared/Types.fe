@@ -1,0 +1,98 @@
+export class CardDef {
+    var Id = "";
+    var Name = "";
+    var Series = "core";
+    var Rarity = "white";
+    var Type = "normal";
+    var Cost = 1;
+    var Hp = 0;
+    var Duration = 0;
+    var Banish = false;
+    var EffectKind = "damage";
+    var Value = 0;
+    var SecondaryValue = 0;
+    var Desc = "";
+}
+
+export class PackEntry {
+    var CardId = "";
+    var Count = 1;
+}
+
+export class CardPack {
+    var Id = "";
+    var Name = "";
+    var Series = "core";
+    var Desc = "";
+    var Entries: Array<PackEntry> = [];
+
+    def TotalCards(): number {
+        var sum = 0;
+        for (var i = 0; i < this.Entries.Length; i += 1) {
+            sum += this.Entries[i].Count;
+        }
+        return sum;
+    }
+}
+
+export class IntensityLevel {
+    var Round = 1;
+    var Intensity = 2;
+    var Weights: Array<number> = [];
+}
+
+export class GameConfig {
+    var InitialStamina = 50;
+    var InitialRoundHp = 30;
+    var MaxDeckSize = 16;
+    var InitialCompute = 4;
+    var ComputePerTurn = 1;
+    var MaxCompute = 12;
+    var OpeningHandSize = 1;
+    var DrawPerTurn = 3;
+    var DiscardUnplayedAtEndOfTurn = true;
+    var InitialDiamonds = 4;
+    var WinDiamondReward = 4;
+    var LoseDiamondReward = 3;
+    var InitialFirepower = 1;
+    var FirepowerWinDelta = 1;
+    var FirepowerLoseDelta = -1;
+    var MinFirepower = 0;
+    var MaxTurnsPerRound = 24;
+    var Levels: Array<IntensityLevel> = [];
+}
+
+export def RarityOrder(): Array<string> {
+    return ["white", "green", "blue", "purple", "gold", "red", "black"];
+}
+
+export def RarityIndex(rarity: string): number {
+    var order = RarityOrder();
+    for (var i = 0; i < order.Length; i += 1) {
+        if (order[i] == rarity) { return i; }
+    }
+    return 0;
+}
+
+export def RarityLabel(rarity: string): string {
+    if (rarity == "white") { return "白"; }
+    if (rarity == "green") { return "绿"; }
+    if (rarity == "blue") { return "蓝"; }
+    if (rarity == "purple") { return "紫"; }
+    if (rarity == "gold") { return "金"; }
+    if (rarity == "red") { return "红"; }
+    if (rarity == "black") { return "黑"; }
+    return rarity;
+}
+
+export def SeriesLabel(series: string): string {
+    if (series == "agent") { return "Agent软件"; }
+    if (series == "event") { return "大事件"; }
+    return "基础牌";
+}
+
+export def TypeLabel(cardType: string): string {
+    if (cardType == "hero") { return "英雄"; }
+    if (cardType == "effect") { return "效果牌"; }
+    return "普通牌";
+}

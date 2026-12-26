@@ -1,0 +1,28 @@
+{
+  "initialStamina": 50,
+  "initialRoundHp": 30,
+  "maxDeckSize": 16,
+  "initialCompute": 4,
+  "computePerTurn": 1,
+  "maxCompute": 12,
+  "openingHandSize": 1,
+  "drawPerTurn": 3,
+  "discardUnplayedAtEndOfTurn": true,
+  "initialDiamonds": 4,
+  "winDiamondReward": 4,
+  "loseDiamondReward": 3,
+  "initialFirepower": 1,
+  "firepowerWinDelta": 1,
+  "firepowerLoseDelta": -1,
+  "minFirepower": 0,
+  "maxTurnsPerRound": 24,
+  "levels": [
+    { "round": 1, "intensity": 2, "weights": { "white": 55, "green": 30, "blue": 12, "purple": 3,  "gold": 0,  "red": 0,  "black": 0  } },
+    { "round": 2, "intensity": 3, "weights": { "white": 40, "green": 32, "blue": 18, "purple": 8,  "gold": 2,  "red": 0,  "black": 0  } },
+    { "round": 3, "intensity": 4, "weights": { "white": 25, "green": 28, "blue": 24, "purple": 15, "gold": 7,  "red": 1,  "black": 0  } },
+    { "round": 4, "intensity": 5, "weights": { "white": 15, "green": 20, "blue": 25, "purple": 22, "gold": 13, "red": 4,  "black": 1  } },
+    { "round": 5, "intensity": 6, "weights": { "white": 8,  "green": 14, "blue": 20, "purple": 25, "gold": 20, "red": 10, "black": 3  } },
+    { "round": 6, "intensity": 8, "weights": { "white": 4,  "green": 8,  "blue": 15, "purple": 23, "gold": 25, "red": 18, "black": 7  } },
+    { "round": 7, "intensity": 10,"weights": { "white": 0,  "green": 5,  "blue": 10, "purple": 18, "gold": 27, "red": 25, "black": 15 } }
+  ]
+}

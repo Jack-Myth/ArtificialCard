@@ -1,0 +1,247 @@
+import ui from "../../vendor/FeatherWidget/fw/ui";
+import core from "../../vendor/FeatherWidget/fw/core";
+import layout from "../../vendor/FeatherWidget/fw/layout";
+import controls from "../../vendor/FeatherWidget/fw/controls";
+import text;
+import types from "../../shared/Types";
+import reg from "../../shared/CardRegistry";
+
+export def RarityColor(rarity: string): core.Color {
+    if (rarity == "green") { return core.Color(0.28, 0.90, 0.50); }
+    if (rarity == "blue") { return core.Color(0.32, 0.76, 1.0); }
+    if (rarity == "purple") { return core.Color(0.78, 0.44, 1.0); }
+    if (rarity == "gold") { return core.Color(1.0, 0.84, 0.28); }
+    if (rarity == "red") { return core.Color(1.0, 0.30, 0.28); }
+    if (rarity == "black") { return core.Color(0.90, 0.55, 1.0); }
+    return core.Color(0.88, 0.90, 0.94);
+}
+
+// 1. Standalone Main Menu screen: clean 3D showcase + centered 3-button menu ONLY
+export def BuildMainMenu(
+    theme: core.Theme,
+    preview3D: controls.ImageView,
+    onAction: (string, number) -> void
+): core.Widget {
+    var btnRow = ui.HStack([
+        ui.Spacer(),
+        ui.VStack([
+            ui.Label("ArtificialCard").FontSize(34).Color(theme.Accent),
+            ui.Label("AI娘 · 3D 自动战斗卡牌").Muted().FontSize(16),
+            ui.Divider(),
+            ui.Button("单机游戏", @[onAction](): void { onAction("start_local", 0); }).Primary().Width(280).Height(48),
+            ui.Button("联机游戏", @[onAction](): void { onAction("open_online", 0); }).Width(280).Height(46),
+            ui.Button("牌库配置", @[onAction](): void { onAction("open_pool", 0); }).Width(280).Height(46)
+        ]).Gap(12).CrossAlign(core.Align.Center).PaddingXY(36, 22),
+        ui.Spacer()
+    ]);
+
+    var menuBar = ui.Panel(btnRow).Background(theme.Panel).Border(theme.Border, 1).Radius(0).Height(310);
+    return ui.VStack([
+        preview3D.Flex(),
+        ui.Divider(),
+        menuBar
+    ]);
+}
+
+// 2. Standalone Online Lobby screen
+export def BuildOnlineScreen(
+    theme: core.Theme,
+    inputName: controls.TextInput,
+    inputHost: controls.TextInput,
+    notice: string,
+    onAction: (string, number) -> void
+): core.Widget {
+    var items = ui.VStack([
+        ui.Label("联机游戏大厅").FontSize(28).Color(theme.Accent),
+        ui.Label("连接到 ArtificialCard 权威服务端（默认端口 19527）").Muted().FontSize(14),
+        ui.Divider(),
+        ui.HStack([
+            ui.Label("架构师昵称").FontSize(15).Width(110),
+            inputName
+        ]).Gap(12).CrossAlign(core.Align.Center),
+        ui.HStack([
+            ui.Label("服务器 IP").FontSize(15).Width(110),
+            inputHost
+        ]).Gap(12).CrossAlign(core.Align.Center)
+    ]).Gap(14).Padding(28);
+
+    if (notice != "") {
+        items.Add(ui.Label(notice).Color(core.Color(1.0, 0.55, 0.35)).FontSize(14));
+    }
+
+    items.Add(ui.Divider());
+    items.Add(ui.HStack([
+        ui.Button("联机 PVP 对战（双人匹配）", @[onAction](): void { onAction("start_online_pvp", 0); }).Primary().Width(230).Height(46),
+        ui.Button("联机 AI 房（服务端陪练）", @[onAction](): void { onAction("start_online_bot", 0); }).Width(220).Height(46)
+    ]).Gap(14));
+    items.Add(ui.HStack([
+        ui.Button("返回主界面", @[onAction](): void { onAction("menu", 0); }).Width(150).Height(40),
+        ui.Spacer()
+    ]));
+
+    var card = ui.Panel(items).Background(theme.Panel).Border(theme.Border, 1).Radius(12).Width(540);
+    return ui.VStack([
+        ui.Spacer(),
+        ui.HStack([ui.Spacer(), card, ui.Spacer()]),
+        ui.Spacer()
+    ]);
+}
+
+def SeriesColor(series: string): core.Color {
+    if (series == "agent") { return core.Color(0.32, 0.86, 1.0); }
+    if (series == "event") { return core.Color(1.0, 0.68, 0.26); }
+    return core.Color(0.66, 0.80, 0.96);
+}
+
+def FormatPackContents(registry: reg.CardRegistry, pack: types.CardPack): string {
+    var s = "";
+    for (var i = 0; i < pack.Entries.Length; i += 1) {
+        var e = pack.Entries[i];
+        var c = registry.Get(e.CardId);
+        if (c == null) { continue; }
+        if (s != "") { s = s + "  ·  "; }
+        s = s + "[" + types.RarityLabel(c.Rarity) + "]" + c.Name;
+        if (e.Count > 1) { s = s + "x" + text.FormatInt(e.Count); }
+    }
+    return s;
+}
+
+def MakePackCard(
+    theme: core.Theme,
+    registry: reg.CardRegistry,
+    pack: types.CardPack,
+    badgeText: string,
+    badgeColor: core.Color,
+    onClick: () -> void
+): core.Widget {
+    var sc = SeriesColor(pack.Series);
+    var head = ui.HStack([
+        ui.Label("[" + types.SeriesLabel(pack.Series) + "] " + pack.Name).Color(sc).FontSize(16),
+        ui.Label("(" + text.FormatInt(pack.TotalCards()) + " 张)").Muted().FontSize(13),
+        ui.Spacer(),
+        ui.Label(badgeText).Color(badgeColor).FontSize(13)
+    ]).Gap(8).CrossAlign(core.Align.Center);
+
+    var contents = FormatPackContents(registry, pack);
+    var box = ui.VStack([
+        head,
+        ui.Label(pack.Desc).Muted().FontSize(12).Wrap(true),
+        ui.Label(contents).FontSize(12).Wrap(true)
+    ]).Gap(4).PaddingXY(12, 10);
+
+    return ui.Panel(box)
+        .Background(theme.Surface)
+        .HoverBackground(theme.SurfaceHover)
+        .Border(sc, 1.4)
+        .Radius(8)
+        .OnClick(onClick);
+}
+
+// 3. Standalone Out-of-Match Card Pool Configuration screen (Two-Column Pack Builder!)
+// Left: Selected Packs in Your Pool (click to remove) | Right: All Packs filtered by Series (click to add)
+export def BuildPoolScreen(
+    theme: core.Theme,
+    registry: reg.CardRegistry,
+    selectedPackIds: Array<string>,
+    seriesFilter: string,
+    notice: string,
+    onAction: (string, number) -> void
+): core.Widget {
+    var expanded = registry.ExpandPacksToPool(selectedPackIds);
+
+    // Count cards per rarity in expanded pool
+    var rOrder = types.RarityOrder();
+    var rCounts: Array<number> = [0, 0, 0, 0, 0, 0, 0];
+    for (var i = 0; i < expanded.Length; i += 1) {
+        var c = registry.Get(expanded[i]);
+        if (c != null) {
+            var rIdx = types.RarityIndex(c.Rarity);
+            rCounts[rIdx] = rCounts[rIdx] + 1;
+        }
+    }
+    var distStr = "品质分布 — 白:" + text.FormatInt(rCounts[0]) +
+                  "  绿:" + text.FormatInt(rCounts[1]) +
+                  "  蓝:" + text.FormatInt(rCounts[2]) +
+                  "  紫:" + text.FormatInt(rCounts[3]) +
+                  "  金:" + text.FormatInt(rCounts[4]) +
+                  "  红:" + text.FormatInt(rCounts[5]) +
+                  "  黑:" + text.FormatInt(rCounts[6]);
+
+    // Header
+    var header = ui.HStack([
+        ui.Label("局外牌库配置（合集模式）").FontSize(22).Color(theme.Accent),
+        ui.Label("已选 " + text.FormatInt(selectedPackIds.Length) + " 个合集 · 共 " + text.FormatInt(expanded.Length) + " 张牌").Muted().FontSize(14),
+        ui.Spacer(),
+        ui.Button("恢复默认", @[onAction](): void { onAction("pool_reset", 0); }).Width(105).Height(36),
+        ui.Button("保存牌库", @[onAction](): void { onAction("pool_save", 0); }).Primary().Width(105).Height(36),
+        ui.Button("返回主界面", @[onAction](): void { onAction("menu", 0); }).Width(112).Height(36)
+    ]).Gap(10).CrossAlign(core.Align.Center).PaddingXY(18, 10);
+
+    // LEFT COLUMN: Current Pool (selected packs - click any pack to remove)
+    var leftList = ui.VStack([]).Gap(8).Padding(10);
+    if (selectedPackIds.Length == 0) {
+        leftList.Add(ui.Label("牌库为空，请点击右侧合集加入牌库！").Muted().FontSize(14).Wrap(true));
+    } else {
+        for (var i = 0; i < selectedPackIds.Length; i += 1) {
+            var p = registry.GetPack(selectedPackIds[i]);
+            if (p == null) { continue; }
+            var rmIdx = i;
+            leftList.Add(MakePackCard(
+                theme, registry, p, "点击移出", core.Color(1.0, 0.48, 0.48),
+                @[onAction, rmIdx](): void { onAction("pool_remove_pack", rmIdx); }
+            ));
+        }
+    }
+    var leftCol = ui.Panel(ui.VStack([
+        ui.Label("左侧：我的牌库（点击合集移出）").FontSize(16).Color(theme.Accent),
+        ui.Label(distStr).Muted().FontSize(12).Wrap(true),
+        ui.Divider(),
+        ui.ScrollView(leftList).Flex()
+    ]).Gap(8).Padding(12)).Radius(0).Border(theme.Border, 1).Flex(46);
+
+    // RIGHT COLUMN: All Packs with Series filter tabs (click any pack to add!)
+    var filterBar = ui.HStack([
+        ui.Button("全部系列", @[onAction](): void { onAction("pool_filter", 0); }).Primary(seriesFilter == "all").Height(32).Width(92),
+        ui.Button("基础牌", @[onAction](): void { onAction("pool_filter", 1); }).Primary(seriesFilter == "core").Height(32).Width(84),
+        ui.Button("Agent软件", @[onAction](): void { onAction("pool_filter", 2); }).Primary(seriesFilter == "agent").Height(32).Width(104),
+        ui.Button("大事件", @[onAction](): void { onAction("pool_filter", 3); }).Primary(seriesFilter == "event").Height(32).Width(84),
+        ui.Spacer()
+    ]).Gap(8);
+
+    var rightList = ui.VStack([]).Gap(8).Padding(10);
+    for (var i = 0; i < registry.Packs.Length; i += 1) {
+        var p = registry.Packs[i];
+        if (seriesFilter != "all" && p.Series != seriesFilter) { continue; }
+        var alreadyIn = false;
+        for (var k = 0; k < selectedPackIds.Length; k += 1) {
+            if (selectedPackIds[k] == p.Id) { alreadyIn = true; break; }
+        }
+        var packIdx = i;
+        var badge = "+ 点击加入牌库";
+        var bCol = core.Color(0.32, 0.94, 0.62);
+        if (alreadyIn) {
+            badge = "已在牌库中（可再加）";
+            bCol = core.Color(1.0, 0.84, 0.35);
+        }
+        rightList.Add(MakePackCard(
+            theme, registry, p, badge, bCol,
+            @[onAction, packIdx](): void { onAction("pool_add_pack", packIdx); }
+        ));
+    }
+    var rightCol = ui.Panel(ui.VStack([
+        ui.Label("右侧：全部卡牌合集（点击合集加入左侧牌库）").FontSize(16).Color(theme.Accent),
+        filterBar,
+        ui.Divider(),
+        ui.ScrollView(rightList).Flex()
+    ]).Gap(8).Padding(12)).Radius(0).Border(theme.Border, 1).Flex(54);
+
+    var body = ui.VStack([
+        ui.Panel(header).Radius(0).Border(theme.Border, 0),
+        ui.Divider()
+    ]);
+    if (notice != "") {
+        body.Add(ui.Panel(ui.Label("提示：" + notice).Color(core.Color(0.35, 0.95, 0.65)).FontSize(14)).Radius(0).Border(theme.Border, 0).PaddingXY(20, 6));
+    }
+    body.Add(ui.HStack([leftCol, rightCol]).Flex());
+    return body;
+}

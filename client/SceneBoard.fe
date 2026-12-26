@@ -1,0 +1,639 @@
+import rk from "../vendor/RenderKit/src/RenderKit";
+import pick from "../vendor/RenderKit/src/core/Picking";
+import math;
+import render;
+import json;
+import text;
+import types from "../shared/Types";
+import reg from "../shared/CardRegistry";
+
+export class CardSlotVisual {
+    var CardId = "";
+    var Tag = "";
+    var Key = "";
+    var Model: rk.GltfModel;
+    var CurPos: math.Vec3;
+    var TargetPos: math.Vec3;
+    var CurRot: math.Vec3;
+    var TargetRot: math.Vec3;
+    var CurScale = 1.0;
+    var TargetScale = 1.0;
+    var HoverOffset = 0;
+
+    // 3D battle animation channels
+    var LungeTimer = 0;
+    var LungeDir: math.Vec3;
+    var ShakeTimer = 0;
+    var ArcHeight = 0;
+    var ArcProgress = 1.0;
+    var Dying = false;
+    var DyingTimer = 0;
+    var SpinSpeed = 0;
+
+    def CardSlotVisual() {
+        this.CurPos = math.Vec3.Zero();
+        this.TargetPos = math.Vec3.Zero();
+        this.CurRot = math.Vec3.Zero();
+        this.TargetRot = math.Vec3.Zero();
+        this.LungeDir = math.Vec3.Zero();
+    }
+}
+
+export class SceneBoard {
+    var Scene: rk.Scene;
+    var Camera: rk.PerspectiveCamera;
+    var Cache: rk.GltfCache;
+    var Picker: rk.Raycaster;
+    var CardsRoot: rk.Group;
+    var Sparks: rk.Primitives;
+    var ActiveCards: Array<CardSlotVisual> = [];
+    var HoveredTag = "";
+    var HoveredCardId = "";
+    private var device: render.Device;
+    private var registry: reg.CardRegistry;
+    private var elapsed = 0;
+    private var camBasePos: math.Vec3;
+    private var camShake = 0;
+
+    def SceneBoard(app: rk.Application, registry: reg.CardRegistry) {
+        this.device = app.Device;
+        this.registry = registry;
+        this.Scene = rk.Scene();
+        this.Scene.Background = [0.03, 0.04, 0.07, 1];
+        this.Cache = rk.GltfCache(this.device);
+        this.Picker = rk.Raycaster();
+
+        try {
+            var env = app.Assets.LoadHdr("textures/Studio.hdr");
+            this.Scene.Environment = env;
+            this.Scene.EnvironmentIntensity = 0.85;
+        } catch (err) {}
+
+        var sun = rk.DirectionalLight();
+        sun.Direction = math.Vec3.Create(0.35, -0.88, -0.35);
+        sun.Intensity = 2.6;
+        sun.Color = math.Vec3.Create(0.95, 0.97, 1.0);
+        sun.Shadow = rk.Shadow();
+        this.Scene.Add(sun);
+
+        var pLight = rk.PointLight();
+        pLight.Position = math.Vec3.Create(0, 4.2, 4.8);
+        pLight.Color = math.Vec3.Create(0.25, 0.78, 1.0);
+        pLight.Intensity = 18;
+        pLight.Range = 16;
+        this.Scene.Add(pLight);
+
+        var eLight = rk.PointLight();
+        eLight.Position = math.Vec3.Create(0, 4.2, -4.8);
+        eLight.Color = math.Vec3.Create(1.0, 0.25, 0.35);
+        eLight.Intensity = 16;
+        eLight.Range = 16;
+        this.Scene.Add(eLight);
+
+        var topLight = rk.PointLight();
+        topLight.Position = math.Vec3.Create(0, 6.0, 1.2);
+        topLight.Color = math.Vec3.Create(1.0, 0.95, 0.88);
+        topLight.Intensity = 14;
+        topLight.Range = 18;
+        this.Scene.Add(topLight);
+
+        this.Scene.Post.Add(rk.Bloom(0.32, 0.92));
+        this.Scene.Post.Add(rk.ToneMapping(1.12));
+        this.Scene.Post.Add(rk.SMAA());
+
+        this.camBasePos = math.Vec3.Create(0, 8.2, 8.8);
+        this.Camera = rk.PerspectiveCamera(42, 0.1, 120);
+        this.Camera.Position = this.camBasePos;
+        this.Camera.Target = math.Vec3.Create(0, 0.1, 0.25);
+
+        var board = this.Cache.Load("assets/models/board.glb");
+        board.Pickable = false;
+        this.Scene.Add(board);
+
+        this.CardsRoot = rk.Group();
+        this.Scene.Add(this.CardsRoot);
+
+        // Additive 3D particle sparks for hits, skills, heals, shields, and banish bursts!
+        this.Sparks = rk.Primitives("sprites");
+        this.Sparks.Blend = "additive";
+        this.Sparks.Soft = true;
+        this.Scene.Add(this.Sparks);
+    }
+
+    def ClearCards() {
+        for (var i = 0; i < this.ActiveCards.Length; i += 1) {
+            this.CardsRoot.Remove(this.ActiveCards[i].Model);
+        }
+        this.ActiveCards.SetLength(0);
+    }
+
+    private def ModelPathForRarity(rarity: string): string {
+        if (rarity == "green") { return "assets/models/card_green.glb"; }
+        if (rarity == "blue") { return "assets/models/card_blue.glb"; }
+        if (rarity == "purple") { return "assets/models/card_purple.glb"; }
+        if (rarity == "gold") { return "assets/models/card_gold.glb"; }
+        if (rarity == "red") { return "assets/models/card_red.glb"; }
+        if (rarity == "black") { return "assets/models/card_black.glb"; }
+        return "assets/models/card_white.glb";
+    }
+
+    private def RarityRgb(rarity: string): math.Vec3 {
+        if (rarity == "green") { return math.Vec3.Create(0.25, 1.0, 0.50); }
+        if (rarity == "blue") { return math.Vec3.Create(0.25, 0.78, 1.0); }
+        if (rarity == "purple") { return math.Vec3.Create(0.80, 0.35, 1.0); }
+        if (rarity == "gold") { return math.Vec3.Create(1.0, 0.84, 0.25); }
+        if (rarity == "red") { return math.Vec3.Create(1.0, 0.25, 0.22); }
+        if (rarity == "black") { return math.Vec3.Create(0.90, 0.45, 1.0); }
+        return math.Vec3.Create(0.85, 0.90, 1.0);
+    }
+
+    def EmitBurst(pos: math.Vec3, color: math.Vec3, count: number, speed: number, size: number) {
+        for (var i = 0; i < count; i += 1) {
+            var ang = (i / count) * math.Tau + this.elapsed * 3.1;
+            var elev = 0.6 + math.Abs(math.Sin(i * 1.7 + this.elapsed)) * 1.6;
+            var vx = math.Cos(ang) * speed * (0.5 + 0.5 * math.Abs(math.Cos(i * 2.3)));
+            var vz = math.Sin(ang) * speed * (0.5 + 0.5 * math.Abs(math.Sin(i * 1.9)));
+            var vel = math.Vec3.Create(vx, elev * speed * 0.55, vz);
+            this.Sparks.Emit(pos, vel, 0.45 + (i % 3) * 0.14, size, color);
+        }
+    }
+
+    private def FindByKey(key: string): CardSlotVisual {
+        for (var i = 0; i < this.ActiveCards.Length; i += 1) {
+            if (!this.ActiveCards[i].Dying && this.ActiveCards[i].Key == key) {
+                return this.ActiveCards[i];
+            }
+        }
+        return null;
+    }
+
+    def SpawnAnimatedCard(cardId: string, tag: string, key: string, startPos: math.Vec3, targetPos: math.Vec3, rot: math.Vec3, scale = 1.0, arc = 1.2): CardSlotVisual {
+        var c = this.registry.Get(cardId);
+        var rarity = "white";
+        if (c != null) { rarity = c.Rarity; }
+        var inst = this.Cache.Load(this.ModelPathForRarity(rarity));
+        inst.Name = tag;
+        inst.Position = startPos;
+        inst.Rotation = rot;
+        inst.Scale = math.Vec3.Create(scale, scale, scale);
+        this.CardsRoot.Add(inst);
+
+        var slot = CardSlotVisual();
+        slot.CardId = cardId;
+        slot.Tag = tag;
+        slot.Key = key;
+        slot.Model = inst;
+        slot.CurPos = startPos;
+        slot.TargetPos = targetPos;
+        slot.CurRot = rot;
+        slot.TargetRot = rot;
+        slot.CurScale = scale * 0.65;
+        slot.TargetScale = scale;
+        slot.ArcHeight = arc;
+        slot.ArcProgress = 0.0;
+        this.ActiveCards.Add(slot);
+        return slot;
+    }
+
+    def ShowPrepShowcase(deck: Array<string>, pendingOffer: Array<string>) {
+        this.ClearCards();
+        if (pendingOffer.Length > 0) {
+            for (var i = 0; i < pendingOffer.Length; i += 1) {
+                var offsetX = (i - 1) * 2.1;
+                var zOff = 2.0 + math.Abs(i - 1) * 0.25;
+                var target = math.Vec3.Create(offsetX, 2.4, zOff);
+                var start = math.Vec3.Create(0, 0.5, 5.2);
+                var rot = math.Vec3.Create(0.76, -offsetX * 0.10, 0);
+                var tag = "offer:2";
+                if (i == 0) { tag = "offer:0"; }
+                else if (i == 1) { tag = "offer:1"; }
+                this.SpawnAnimatedCard(pendingOffer[i], tag, tag, start, target, rot, 1.32, 1.0);
+                var c = this.registry.Get(pendingOffer[i]);
+                var rar = "white";
+                if (c != null) { rar = c.Rarity; }
+                this.EmitBurst(target, this.RarityRgb(rar), 14, 2.2, 0.26);
+            }
+        }
+
+        // Show ALL cards in current deck (up to 16) fanned along the bottom table edge with adaptive spacing!
+        var showCount = deck.Length;
+        if (showCount > 0) {
+            var spacing = 1.18;
+            if (showCount > 1) {
+                var maxSpan = 10.6;
+                spacing = math.Min(1.18, maxSpan / (showCount - 1));
+            }
+            for (var i = 0; i < showCount; i += 1) {
+                var cardId = deck[i];
+                var x = (i - (showCount - 1) * 0.5) * spacing;
+                // Slight progressive Y/Z layering prevents Z-fighting when 12~16 thick cards overlap in a fan
+                var y = 0.24 + i * 0.012;
+                var z = 3.85 + math.Abs(x) * 0.03;
+                var pos = math.Vec3.Create(x, y, z);
+                var rot = math.Vec3.Create(0.28, 0, -x * 0.025);
+                var dkKey = "deck:" + cardId + ":" + text.FormatInt(i);
+                this.SpawnAnimatedCard(cardId, "deck:" + cardId, dkKey, pos, pos, rot, 0.84, 0.0);
+            }
+        }
+    }
+
+    def ShowGalleryShowcase() {
+        this.ClearCards();
+        var ids: Array<string> = [
+            "token_burst", "lora_adapter", "flash_attn",
+            "hero_perplexity", "hero_deepseek", "hero_chatgpt", "agi_singularity"
+        ];
+        for (var i = 0; i < ids.Length; i += 1) {
+            var x = (i - 3) * 1.48;
+            var z = 0.6 + math.Abs(i - 3) * 0.32;
+            var pos = math.Vec3.Create(x, 1.35, z);
+            var rot = math.Vec3.Create(0.72, -x * 0.08, 0);
+            this.SpawnAnimatedCard(ids[i], "gallery:" + ids[i], "gal:" + ids[i], pos, pos, rot, 1.05, 0.0);
+        }
+    }
+
+    private def FindHandCardForReuse(prefix: string, cardId: string): CardSlotVisual {
+        var handTag = prefix + "_hand";
+        for (var i = 0; i < this.ActiveCards.Length; i += 1) {
+            var s = this.ActiveCards[i];
+            if (!s.Dying && s.Tag == handTag && s.CardId == cardId) {
+                return s;
+            }
+        }
+        return null;
+    }
+
+    // Smoothly reconcile board cards and trigger 3D animations for the given battle event!
+    def ApplyBattleEvent(p0: object, p1: object, kind: string, mappedSide: number, cardId: string, amount: number) {
+        var flatPlayer = math.Vec3.Create(0, 0, 0);
+        var flatEnemy = math.Vec3.Create(0, math.Pi, 0);
+        var keptKeys: Array<string> = [];
+
+        // If a card was just played from hand (normal, banish, hero, or effect), REUSE that exact 3D hand card
+        // so it flies smoothly out of the hand into the arena/slot without duplicating or dropping!
+        var actorPrefix = "p1";
+        if (mappedSide == 0) { actorPrefix = "p0"; }
+
+        var cDef = this.registry.Get(cardId);
+        var cardRgb = math.Vec3.Create(0.35, 0.85, 1.0);
+        if (cDef != null) { cardRgb = this.RarityRgb(cDef.Rarity); }
+
+        if ((kind == "play_normal" || kind == "banish") && cardId != "") {
+            var centerZ = -0.45;
+            if (mappedSide == 0) { centerZ = 0.45; }
+            var actionTag = "action";
+            if (kind == "banish") { actionTag = "action_banish"; }
+            var actionKey = "action:" + actorPrefix + ":" + cardId;
+
+            var reused = this.FindHandCardForReuse(actorPrefix, cardId);
+            if (reused == null && kind == "banish") {
+                // Banish follows play_normal immediately: reuse the center action card itself!
+                reused = this.FindByKey("action:" + actorPrefix + ":" + cardId);
+            }
+            var targetPos = math.Vec3.Create(0, 2.35, centerZ);
+            var targetRot = math.Vec3.Create(0.75, 0, 0);
+            if (reused != null) {
+                reused.Tag = actionTag;
+                reused.Key = actionKey;
+                reused.TargetPos = targetPos;
+                reused.TargetRot = targetRot;
+                reused.TargetScale = 1.22;
+                reused.ArcHeight = 0.85;
+                reused.ArcProgress = 0.0;
+                if (kind == "banish") { reused.SpinSpeed = 7.5; }
+            } else {
+                var spawnZ = -4.2;
+                if (mappedSide == 0) { spawnZ = 4.2; }
+                var act = this.SpawnAnimatedCard(
+                    cardId, actionTag, actionKey,
+                    math.Vec3.Create(0, 0.8, spawnZ),
+                    targetPos, targetRot, 1.22, 0.85
+                );
+                if (kind == "banish") { act.SpinSpeed = 7.5; }
+            }
+            keptKeys.Add(actionKey);
+            if (kind == "banish") {
+                this.EmitBurst(targetPos, math.Vec3.Create(0.92, 0.38, 1.0), 28, 3.8, 0.34);
+                this.camShake = 0.22;
+            } else {
+                this.EmitBurst(math.Vec3.Create(0, 2.2, centerZ), cardRgb, 18, 2.8, 0.26);
+            }
+        }
+
+        this.SyncSideBoard(p0, 0, flatPlayer, keptKeys);
+        this.SyncSideBoard(p1, 1, flatEnemy, keptKeys);
+
+        // Any previous board/action/hand card that is no longer present -> clean exit animation!
+        for (var i = 0; i < this.ActiveCards.Length; i += 1) {
+            var s = this.ActiveCards[i];
+            if (s.Dying) { continue; }
+            var found = false;
+            for (var k = 0; k < keptKeys.Length; k += 1) {
+                if (keptKeys[k] == s.Key) { found = true; break; }
+            }
+            if (!found) {
+                s.Dying = true;
+                s.DyingTimer = 0.42;
+                s.SpinSpeed = 7.5;
+                if (s.Tag == "action_banish") {
+                    s.TargetPos = math.Vec3.Create(s.CurPos.X, 5.2, s.CurPos.Z);
+                } else {
+                    var sideX = -5.6;
+                    if (s.CurPos.Z >= 0) { sideX = 5.6; }
+                    s.TargetPos = math.Vec3.Create(sideX, 0.5, s.CurPos.Z);
+                }
+            }
+        }
+
+        // Trigger event-specific 3D animations & particle VFX!
+        var attackerPos = math.Vec3.Create(0, 0.5, -1.35);
+        if (mappedSide == 0) { attackerPos = math.Vec3.Create(0, 0.5, 1.35); }
+
+        if (kind == "hero_skill") {
+            var lungeZ = 1.45;
+            if (mappedSide == 0) { lungeZ = -1.45; }
+            for (var i = 0; i < this.ActiveCards.Length; i += 1) {
+                var s = this.ActiveCards[i];
+                if (!s.Dying && s.CardId == cardId && ((mappedSide == 0 && s.TargetPos.Z > 0) || (mappedSide == 1 && s.TargetPos.Z < 0))) {
+                    s.LungeTimer = 0.42;
+                    s.LungeDir = math.Vec3.Create(0, 0.55, lungeZ);
+                    this.EmitBurst(s.CurPos.Add(math.Vec3.Create(0, 0.4, 0)), cardRgb, 20, 3.0, 0.28);
+                    break;
+                }
+            }
+        } else if (kind == "damage_hero" || kind == "damage_player") {
+            var hitPos = math.Vec3.Create(0, 0.45, -1.35);
+            var vgKey = "p1_vg";
+            if (mappedSide == 0) {
+                hitPos = math.Vec3.Create(0, 0.45, 1.35);
+                vgKey = "p0_vg";
+            }
+            for (var i = 0; i < this.ActiveCards.Length; i += 1) {
+                var s = this.ActiveCards[i];
+                if (!s.Dying && s.Tag == vgKey) {
+                    s.ShakeTimer = 0.36;
+                    hitPos = s.CurPos.Add(math.Vec3.Create(0, 0.35, 0));
+                    break;
+                }
+            }
+            this.EmitBurst(hitPos, math.Vec3.Create(1.0, 0.28, 0.20), 22, 3.4, 0.30);
+            if (amount >= 6) { this.camShake = 0.24; }
+            else { this.camShake = 0.10; }
+        } else if (kind == "hero_defeated") {
+            var deadPos = math.Vec3.Create(0, 0.5, -1.35);
+            if (mappedSide == 0) { deadPos = math.Vec3.Create(0, 0.5, 1.35); }
+            this.EmitBurst(deadPos, math.Vec3.Create(1.0, 0.45, 0.15), 32, 4.2, 0.35);
+            this.camShake = 0.30;
+        } else if (kind == "vanguard_promote") {
+            var promPos = math.Vec3.Create(0, 0.4, -1.35);
+            if (mappedSide == 0) { promPos = math.Vec3.Create(0, 0.4, 1.35); }
+            this.EmitBurst(promPos, math.Vec3.Create(0.25, 0.90, 1.0), 20, 2.6, 0.28);
+        } else if (kind == "shield") {
+            this.EmitBurst(attackerPos, math.Vec3.Create(0.22, 0.88, 1.0), 18, 2.2, 0.26);
+        } else if (kind == "heal") {
+            this.EmitBurst(attackerPos, math.Vec3.Create(0.25, 1.0, 0.52), 18, 2.2, 0.26);
+        }
+    }
+
+    private def SyncSideBoard(p: object, side: number, rot: math.Vec3, keptKeys: Array<string>) {
+        if (p == null) { return; }
+        var zSign = -1.0;
+        var prefix = "p1";
+        if (side == 0) { zSign = 1.0; prefix = "p0"; }
+        var spawnZ = zSign * 5.2;
+
+        var vg = json.GetOrDefault(p, "vanguard", null) as object;
+        if (vg != null) {
+            var cid = json.GetOrDefault(vg, "cardId", "") as string;
+            var key = prefix + ":hero:" + cid + ":vg";
+            var existing = this.FindByKey(key);
+            if (existing == null) {
+                // Check if promoted from backline OR deployed directly from hand!
+                var backKey0 = prefix + ":hero:" + cid + ":b0";
+                var backKey1 = prefix + ":hero:" + cid + ":b1";
+                existing = this.FindByKey(backKey0);
+                if (existing == null) { existing = this.FindByKey(backKey1); }
+                if (existing == null) { existing = this.FindHandCardForReuse(prefix, cid); }
+                if (existing != null) {
+                    existing.Key = key;
+                    existing.Tag = prefix + "_vg";
+                    existing.ArcHeight = 0.95;
+                    existing.ArcProgress = 0.0;
+                }
+            }
+            var target = math.Vec3.Create(0, 0.22, zSign * 1.35);
+            if (existing != null) {
+                existing.TargetPos = target;
+                existing.TargetRot = rot;
+                existing.TargetScale = 1.08;
+            } else {
+                this.SpawnAnimatedCard(cid, prefix + "_vg", key, math.Vec3.Create(0, 2.2, spawnZ), target, rot, 1.08, 1.3);
+            }
+            keptKeys.Add(key);
+        }
+
+        var back = json.GetOrDefault(p, "backline", []) as Array;
+        for (var i = 0; i < back.Length && i < 2; i += 1) {
+            var h = back[i] as object;
+            var cid = json.GetOrDefault(h, "cardId", "") as string;
+            var bx = 2.1;
+            var slotName = "b1";
+            if (i == 0) { bx = -2.1; slotName = "b0"; }
+            var key = prefix + ":hero:" + cid + ":" + slotName;
+            var existing = this.FindByKey(key);
+            if (existing == null) {
+                existing = this.FindHandCardForReuse(prefix, cid);
+                if (existing != null) {
+                    existing.Key = key;
+                    existing.Tag = prefix + "_back";
+                    existing.ArcHeight = 1.0;
+                    existing.ArcProgress = 0.0;
+                }
+            }
+            var target = math.Vec3.Create(bx, 0.16, zSign * 2.55);
+            if (existing != null) {
+                existing.TargetPos = target;
+                existing.TargetRot = rot;
+                existing.TargetScale = 0.98;
+            } else {
+                this.SpawnAnimatedCard(cid, prefix + "_back", key, math.Vec3.Create(bx, 2.0, spawnZ), target, rot, 0.98, 1.2);
+            }
+            keptKeys.Add(key);
+        }
+
+        var effs = json.GetOrDefault(p, "effects", []) as Array;
+        for (var i = 0; i < effs.Length && i < 3; i += 1) {
+            var e = effs[i] as object;
+            var cid = json.GetOrDefault(e, "cardId", "") as string;
+            var ex = -4.2 - i * 0.72;
+            var erotY = 0.25;
+            if (side == 0) { ex = 4.2 + i * 0.72; erotY = -0.25; }
+            var erot = math.Vec3.Create(0.45, erotY, 0);
+            var idxStr = "2";
+            if (i == 0) { idxStr = "0"; }
+            else if (i == 1) { idxStr = "1"; }
+            var key = prefix + ":eff:" + cid + ":" + idxStr;
+            var existing = this.FindByKey(key);
+            if (existing == null) {
+                existing = this.FindHandCardForReuse(prefix, cid);
+                if (existing != null) {
+                    existing.Key = key;
+                    existing.Tag = prefix + "_eff";
+                    existing.ArcHeight = 0.9;
+                    existing.ArcProgress = 0.0;
+                }
+            }
+            var target = math.Vec3.Create(ex, 0.35, zSign * 2.0);
+            if (existing != null) {
+                existing.TargetPos = target;
+                existing.TargetRot = erot;
+                existing.TargetScale = 0.72;
+            } else {
+                this.SpawnAnimatedCard(cid, prefix + "_eff", key, math.Vec3.Create(ex, 2.2, spawnZ), target, erot, 0.72, 1.0);
+            }
+            keptKeys.Add(key);
+        }
+
+        // Render ALL live 3D Hand cards fanned along the player / enemy table edge with adaptive spacing!
+        // Key by cardId + occurrence count so remaining hand cards slide smoothly when an earlier card is played!
+        var hand = json.GetOrDefault(p, "hand", []) as Array;
+        var maxShow = hand.Length;
+        var spacing = 1.08;
+        if (maxShow > 1) {
+            spacing = math.Min(1.08, 7.2 / (maxShow - 1));
+        }
+        for (var i = 0; i < maxShow; i += 1) {
+            var cid = hand[i] as string;
+            var occ = 0;
+            for (var prev = 0; prev < i; prev += 1) {
+                if ((hand[prev] as string) == cid) { occ += 1; }
+            }
+            var hx = (i - (maxShow - 1) * 0.5) * spacing;
+            var hy = 0.45 + i * 0.012;
+            var hz = zSign * 4.10;
+            var hrot = math.Vec3.Create(0.55, 0, -hx * 0.025);
+            if (side == 1) {
+                hy = 0.34;
+                hrot = math.Vec3.Create(math.Pi - 0.38, math.Pi, 0);
+            }
+            var key = prefix + ":hand:" + cid + ":" + text.FormatInt(occ);
+            var existing = this.FindByKey(key);
+            var target = math.Vec3.Create(hx, hy, hz);
+            if (existing != null) {
+                existing.TargetPos = target;
+                existing.TargetRot = hrot;
+                existing.TargetScale = 0.84;
+            } else {
+                var deckOrigin = math.Vec3.Create(-zSign * 4.8, 0.3, zSign * 4.0);
+                this.SpawnAnimatedCard(cid, prefix + "_hand", key, deckOrigin, target, hrot, 0.84, 0.75);
+            }
+            keptKeys.Add(key);
+        }
+    }
+
+    def Update(dt: number, app: rk.Application, viewport: pick.Viewport) {
+        this.elapsed += dt;
+        this.Sparks.Update(dt, math.Vec3.Create(0, -1.6, 0));
+
+        // Camera micro-shake on heavy impacts
+        if (this.camShake > 0) {
+            this.camShake = math.Max(0, this.camShake - dt * 1.4);
+            var sx = math.Sin(this.elapsed * 58) * this.camShake;
+            var sy = math.Cos(this.elapsed * 71) * this.camShake * 0.7;
+            this.Camera.Position = math.Vec3.Create(this.camBasePos.X + sx, this.camBasePos.Y + sy, this.camBasePos.Z);
+        } else {
+            this.Camera.Position = this.camBasePos;
+        }
+
+        // Raycast hover detection inside the FeatherWidget ImageView viewport
+        this.HoveredTag = "";
+        this.HoveredCardId = "";
+        if (viewport != null) {
+            var ray = rk.ScreenRay(this.Camera, app.PointerX, app.PointerY, viewport);
+            if (ray != null) {
+                var hit = this.Picker.Cast(this.CardsRoot, ray);
+                if (hit != null) {
+                    var node = hit.Object;
+                    while (node != null && node.Parent() != this.CardsRoot) {
+                        node = node.Parent();
+                    }
+                    if (node != null) {
+                        for (var i = 0; i < this.ActiveCards.Length; i += 1) {
+                            if (!this.ActiveCards[i].Dying && this.ActiveCards[i].Model == node) {
+                                this.HoveredTag = this.ActiveCards[i].Tag;
+                                this.HoveredCardId = this.ActiveCards[i].CardId;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Animate all active 3D thick cards
+        var lerpFactor = math.Min(1, dt * 10.5);
+        for (var i = this.ActiveCards.Length - 1; i >= 0; i -= 1) {
+            var c = this.ActiveCards[i];
+            if (c.Dying) {
+                c.DyingTimer -= dt;
+                c.CurPos = c.CurPos.Lerp(c.TargetPos, math.Min(1, dt * 7.5));
+                c.CurScale = math.Lerp(c.CurScale, 0.05, math.Min(1, dt * 6.5));
+                c.CurRot = math.Vec3.Create(c.CurRot.X, c.CurRot.Y + c.SpinSpeed * dt, c.CurRot.Z + c.SpinSpeed * 0.4 * dt);
+                c.Model.Position = c.CurPos;
+                c.Model.Rotation = c.CurRot;
+                c.Model.Scale = math.Vec3.Create(c.CurScale, c.CurScale, c.CurScale);
+                if (c.DyingTimer <= 0) {
+                    this.CardsRoot.Remove(c.Model);
+                    this.ActiveCards.RemoveAt(i);
+                }
+                continue;
+            }
+
+            // Smooth position & parabolic arc
+            c.CurPos = c.CurPos.Lerp(c.TargetPos, lerpFactor);
+            c.CurRot = c.CurRot.Lerp(c.TargetRot, lerpFactor);
+            c.CurScale = math.Lerp(c.CurScale, c.TargetScale, lerpFactor);
+
+            var arcY = 0;
+            if (c.ArcProgress < 1.0 && c.ArcHeight > 0) {
+                c.ArcProgress = math.Min(1.0, c.ArcProgress + dt * 3.0);
+                arcY = math.Sin(c.ArcProgress * math.Pi) * c.ArcHeight;
+            }
+
+            // Lunge animation (hero attack forward thrust!)
+            var lungeOff = math.Vec3.Zero();
+            if (c.LungeTimer > 0) {
+                c.LungeTimer = math.Max(0, c.LungeTimer - dt);
+                var phase = math.Sin((c.LungeTimer / 0.42) * math.Pi);
+                lungeOff = c.LungeDir.Scale(phase);
+            }
+
+            // Hit shake animation
+            var shakeX = 0;
+            if (c.ShakeTimer > 0) {
+                c.ShakeTimer = math.Max(0, c.ShakeTimer - dt);
+                shakeX = math.Sin(this.elapsed * 65) * 0.22 * (c.ShakeTimer / 0.36);
+            }
+
+            // Hover lift & floating draft bob
+            var targetLift = 0;
+            if (c.Tag == this.HoveredTag) { targetLift = 0.36; }
+            c.HoverOffset = math.Lerp(c.HoverOffset, targetLift, math.Min(1, dt * 12));
+            var bob = 0;
+            if (c.Tag == "offer:0" || c.Tag == "offer:1" || c.Tag == "offer:2" || c.Tag == "action" || c.Tag == "action_banish") {
+                bob = math.Sin(this.elapsed * 2.6 + i * 1.1) * 0.06;
+            }
+
+            var spinY = 0;
+            if (c.SpinSpeed > 0) { spinY = this.elapsed * c.SpinSpeed; }
+
+            c.Model.Position = math.Vec3.Create(
+                c.CurPos.X + lungeOff.X + shakeX,
+                c.CurPos.Y + arcY + lungeOff.Y + c.HoverOffset + bob,
+                c.CurPos.Z + lungeOff.Z
+            );
+            c.Model.Rotation = math.Vec3.Create(c.CurRot.X, c.CurRot.Y + spinY, c.CurRot.Z);
+            c.Model.Scale = math.Vec3.Create(c.CurScale, c.CurScale, c.CurScale);
+        }
+    }
+}

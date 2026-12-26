@@ -1,0 +1,50 @@
+import json;
+import text;
+import network;
+
+// Line-delimited UTF-8 JSON framing over TCP.
+// json.Stringify(obj, 0) escapes newlines inside strings, so '\n' is a safe frame boundary.
+export def EncodePacket(msg: object): string {
+    return json.Stringify(msg, 0) + "\n";
+}
+
+export class LineFraming {
+    var Buffer = "";
+
+    def Append(chunk: string) {
+        this.Buffer = this.Buffer + chunk;
+    }
+
+    def PopMessages(): Array<object> {
+        var result: Array<object> = [];
+        while (true) {
+            var line = text.Before(this.Buffer, "\n");
+            if (line == this.Buffer) { break; }
+            this.Buffer = text.After(this.Buffer, "\n");
+            if (line != "") {
+                var parsed = json.Parse(line) as object;
+                result.Add(parsed);
+            }
+        }
+        return result;
+    }
+}
+
+export def SendAll(sock: network.Socket, payload: string): bool {
+    var buf = network.Buffer(payload);
+    var offset = 0;
+    var retries = 0;
+    while (offset < buf.Length) {
+        var sent = network.Send(sock, buf, offset, buf.Length - offset);
+        if (sent == -1) {
+            retries += 1;
+            if (retries > 200) { return false; }
+        } else if (sent == 0) {
+            return false;
+        } else {
+            offset += sent;
+            retries = 0;
+        }
+    }
+    return true;
+}

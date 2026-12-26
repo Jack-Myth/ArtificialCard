@@ -1,0 +1,124 @@
+{
+  "packs": [
+    {
+      "id": "pack_core_foundation",
+      "name": "算力基石合集",
+      "series": "core",
+      "desc": "攻守兼备的经典基础组合，内含检索与深度思考核心。",
+      "cards": [
+        { "id": "token_burst", "count": 2 },
+        { "id": "cache_shield", "count": 2 },
+        { "id": "lora_adapter", "count": 2 },
+        { "id": "attention_lock", "count": 1 },
+        { "id": "hallucination", "count": 1 },
+        { "id": "hero_perplexity", "count": 1 },
+        { "id": "hero_deepseek", "count": 1 }
+      ]
+    },
+    {
+      "id": "pack_core_flagship",
+      "name": "旗舰闭源合集",
+      "series": "core",
+      "desc": "稳健过渡至后期，集结顶级旗舰英雄与毁灭爆发。",
+      "cards": [
+        { "id": "backprop", "count": 2 },
+        { "id": "dropout_evade", "count": 2 },
+        { "id": "cot_chain", "count": 2 },
+        { "id": "knowledge_distill", "count": 1 },
+        { "id": "hero_chatgpt", "count": 1 },
+        { "id": "hero_claude", "count": 1 },
+        { "id": "grad_explode", "count": 1 }
+      ]
+    },
+    {
+      "id": "pack_core_opensource",
+      "name": "开源星火合集",
+      "series": "core",
+      "desc": "以开源明星英雄与光环联动为核心的群攻推进体系。",
+      "cards": [
+        { "id": "token_burst", "count": 2 },
+        { "id": "rlhf_align", "count": 2 },
+        { "id": "flash_attn", "count": 2 },
+        { "id": "hero_llama", "count": 1 },
+        { "id": "hero_kimi", "count": 1 },
+        { "id": "hero_qwen", "count": 1 },
+        { "id": "moe_routing", "count": 1 },
+        { "id": "opensource_wave", "count": 1 }
+      ]
+    },
+    {
+      "id": "pack_core_singularity",
+      "name": "双子奇点合集",
+      "series": "core",
+      "desc": "高穿透快攻与终局黑卡奇点的极致爆发组合。",
+      "cards": [
+        { "id": "weight_patch", "count": 2 },
+        { "id": "temp_spike", "count": 2 },
+        { "id": "int4_quant", "count": 2 },
+        { "id": "prompt_inject", "count": 1 },
+        { "id": "hero_grok", "count": 1 },
+        { "id": "hero_gemini", "count": 1 },
+        { "id": "agi_singularity", "count": 1 },
+        { "id": "compute_singularity", "count": 1 }
+      ]
+    },
+    {
+      "id": "pack_agent_ide",
+      "name": "AI 编程助手合集",
+      "series": "agent",
+      "desc": "汇聚主流 AI IDE 与云端编程智能体，高频连击叠加增伤。",
+      "cards": [
+        { "id": "backprop", "count": 2 },
+        { "id": "agent_codebuddy", "count": 2 },
+        { "id": "agent_windsurf", "count": 2 },
+        { "id": "agent_mcp", "count": 2 },
+        { "id": "agent_cursor", "count": 1 },
+        { "id": "agent_codex", "count": 1 }
+      ]
+    },
+    {
+      "id": "pack_agent_swarm",
+      "name": "智能体蜂群合集",
+      "series": "agent",
+      "desc": "全自动终端与多智能体协同，召唤 Antigravity 与黑卡蜂群。",
+      "cards": [
+        { "id": "cache_shield", "count": 2 },
+        { "id": "agent_codebuddy", "count": 1 },
+        { "id": "agent_openclaw", "count": 2 },
+        { "id": "agent_devin", "count": 1 },
+        { "id": "agent_claude_code", "count": 1 },
+        { "id": "agent_antigravity", "count": 1 },
+        { "id": "agent_swarm", "count": 1 }
+      ]
+    },
+    {
+      "id": "pack_event_storm",
+      "name": "行业风云大事件合集",
+      "series": "event",
+      "desc": "直击敌方本体与高频事件消耗，体验 AI 圈惊涛骇浪。",
+      "cards": [
+        { "id": "weight_patch", "count": 2 },
+        { "id": "event_ai_bubble", "count": 2 },
+        { "id": "event_hundred_models", "count": 2 },
+        { "id": "event_openai_drama", "count": 2 },
+        { "id": "event_h100_shortage", "count": 1 },
+        { "id": "event_deepseek_r1", "count": 1 }
+      ]
+    },
+    {
+      "id": "pack_event_epoch",
+      "name": "时代奇点大事件合集",
+      "series": "event",
+      "desc": "囊括改变历史的里程碑事件光环，后期统治力拉满。",
+      "cards": [
+        { "id": "token_burst", "count": 2 },
+        { "id": "rlhf_align", "count": 1 },
+        { "id": "gpu_embargo", "count": 1 },
+        { "id": "event_anthropic_ipo", "count": 1 },
+        { "id": "event_chatgpt_launch", "count": 1 },
+        { "id": "event_transformer_paper", "count": 1 },
+        { "id": "event_agi_breakthrough", "count": 1 }
+      ]
+    }
+  ]
+}

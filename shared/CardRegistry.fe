@@ -1,0 +1,204 @@
+import stdio;
+import json;
+import collections;
+import types from "./Types";
+
+export class CardRegistry {
+    var Cards: Array<types.CardDef> = [];
+    var ById: collections.Map<string, types.CardDef>;
+    var Packs: Array<types.CardPack> = [];
+    var PacksById: collections.Map<string, types.CardPack>;
+    var Config: types.GameConfig;
+
+    def CardRegistry() {
+        this.ById = collections.Map<string, types.CardDef>.Create();
+        this.PacksById = collections.Map<string, types.CardPack>.Create();
+        this.Config = types.GameConfig();
+    }
+
+    def LoadFromDataDir(dataDir = "data") {
+        this.LoadCards(stdio.Paths.Join(dataDir, "cards.json"));
+        this.LoadConfig(stdio.Paths.Join(dataDir, "intensity.json"));
+        var packsPath = stdio.Paths.Join(dataDir, "packs.json");
+        if (stdio.IO.Exists(packsPath)) {
+            this.LoadPacks(packsPath);
+        }
+    }
+
+    def LoadCards(path: string) {
+        this.Cards.SetLength(0);
+        this.ById.Clear();
+        var raw = stdio.IO.ReadAllText(path);
+        var root = json.Parse(raw) as object;
+        var list = json.GetOrDefault(root, "cards", []) as Array;
+        for (var i = 0; i < list.Length; i += 1) {
+            var item = list[i] as object;
+            var c = types.CardDef();
+            c.Id = json.GetOrDefault(item, "id", "") as string;
+            c.Name = json.GetOrDefault(item, "name", c.Id) as string;
+            c.Series = json.GetOrDefault(item, "series", "core") as string;
+            c.Rarity = json.GetOrDefault(item, "rarity", "white") as string;
+            c.Type = json.GetOrDefault(item, "type", "normal") as string;
+            c.Cost = json.GetOrDefault(item, "cost", 1) as number;
+            c.Hp = json.GetOrDefault(item, "hp", 0) as number;
+            c.Duration = json.GetOrDefault(item, "duration", 0) as number;
+            c.Banish = json.GetOrDefault(item, "banish", false) as bool;
+            c.EffectKind = json.GetOrDefault(item, "effectKind", "damage") as string;
+            c.Value = json.GetOrDefault(item, "value", 0) as number;
+            c.SecondaryValue = json.GetOrDefault(item, "secondaryValue", 0) as number;
+            c.Desc = json.GetOrDefault(item, "desc", "") as string;
+            this.Cards.Add(c);
+            this.ById.Set(c.Id, c);
+        }
+    }
+
+    def LoadPacks(path: string) {
+        this.Packs.SetLength(0);
+        this.PacksById.Clear();
+        var raw = stdio.IO.ReadAllText(path);
+        var root = json.Parse(raw) as object;
+        var list = json.GetOrDefault(root, "packs", []) as Array;
+        for (var i = 0; i < list.Length; i += 1) {
+            var item = list[i] as object;
+            var p = types.CardPack();
+            p.Id = json.GetOrDefault(item, "id", "") as string;
+            p.Name = json.GetOrDefault(item, "name", p.Id) as string;
+            p.Series = json.GetOrDefault(item, "series", "core") as string;
+            p.Desc = json.GetOrDefault(item, "desc", "") as string;
+            var cardsArr = json.GetOrDefault(item, "cards", []) as Array;
+            for (var k = 0; k < cardsArr.Length; k += 1) {
+                var eObj = cardsArr[k] as object;
+                var cid = json.GetOrDefault(eObj, "id", "") as string;
+                var cnt = json.GetOrDefault(eObj, "count", 1) as number;
+                if (this.ById.Has(cid) && cnt > 0) {
+                    var pe = types.PackEntry();
+                    pe.CardId = cid;
+                    pe.Count = cnt;
+                    p.Entries.Add(pe);
+                }
+            }
+            this.Packs.Add(p);
+            this.PacksById.Set(p.Id, p);
+        }
+    }
+
+    def LoadConfig(path: string) {
+        var raw = stdio.IO.ReadAllText(path);
+        var root = json.Parse(raw) as object;
+        var cfg = types.GameConfig();
+        cfg.InitialStamina = json.GetOrDefault(root, "initialStamina", 50) as number;
+        cfg.InitialRoundHp = json.GetOrDefault(root, "initialRoundHp", 30) as number;
+        cfg.MaxDeckSize = json.GetOrDefault(root, "maxDeckSize", 16) as number;
+        cfg.InitialCompute = json.GetOrDefault(root, "initialCompute", 4) as number;
+        cfg.ComputePerTurn = json.GetOrDefault(root, "computePerTurn", 1) as number;
+        cfg.MaxCompute = json.GetOrDefault(root, "maxCompute", 12) as number;
+        cfg.OpeningHandSize = json.GetOrDefault(root, "openingHandSize", 1) as number;
+        cfg.DrawPerTurn = json.GetOrDefault(root, "drawPerTurn", 3) as number;
+        cfg.DiscardUnplayedAtEndOfTurn = json.GetOrDefault(root, "discardUnplayedAtEndOfTurn", true) as bool;
+        cfg.InitialDiamonds = json.GetOrDefault(root, "initialDiamonds", 4) as number;
+        cfg.WinDiamondReward = json.GetOrDefault(root, "winDiamondReward", 4) as number;
+        cfg.LoseDiamondReward = json.GetOrDefault(root, "loseDiamondReward", 3) as number;
+        cfg.InitialFirepower = json.GetOrDefault(root, "initialFirepower", 1) as number;
+        cfg.FirepowerWinDelta = json.GetOrDefault(root, "firepowerWinDelta", 1) as number;
+        cfg.FirepowerLoseDelta = json.GetOrDefault(root, "firepowerLoseDelta", -1) as number;
+        cfg.MinFirepower = json.GetOrDefault(root, "minFirepower", 0) as number;
+        cfg.MaxTurnsPerRound = json.GetOrDefault(root, "maxTurnsPerRound", 24) as number;
+
+        var levels = json.GetOrDefault(root, "levels", []) as Array;
+        var order = types.RarityOrder();
+        for (var i = 0; i < levels.Length; i += 1) {
+            var lvObj = levels[i] as object;
+            var lv = types.IntensityLevel();
+            lv.Round = json.GetOrDefault(lvObj, "round", i + 1) as number;
+            lv.Intensity = json.GetOrDefault(lvObj, "intensity", i + 2) as number;
+            var wObj = json.GetOrDefault(lvObj, "weights", object()) as object;
+            for (var r = 0; r < order.Length; r += 1) {
+                lv.Weights.Add(json.GetOrDefault(wObj, order[r], 0) as number);
+            }
+            cfg.Levels.Add(lv);
+        }
+        this.Config = cfg;
+    }
+
+    def Get(id: string): types.CardDef {
+        if (this.ById.Has(id)) { return this.ById.Get(id); }
+        return null;
+    }
+
+    def GetPack(id: string): types.CardPack {
+        if (this.PacksById.Has(id)) { return this.PacksById.Get(id); }
+        return null;
+    }
+
+    def GetLevelForRound(roundNum: number): types.IntensityLevel {
+        var levels = this.Config.Levels;
+        if (levels.Length == 0) {
+            var fallback = types.IntensityLevel();
+            fallback.Round = roundNum;
+            fallback.Intensity = roundNum + 1;
+            fallback.Weights = [50, 25, 15, 10, 0, 0, 0];
+            return fallback;
+        }
+        var chosen = levels[0];
+        for (var i = 0; i < levels.Length; i += 1) {
+            if (levels[i].Round <= roundNum) { chosen = levels[i]; }
+        }
+        return chosen;
+    }
+
+    def ExpandPacksToPool(packIds: Array<string>): Array<string> {
+        var result: Array<string> = [];
+        for (var i = 0; i < packIds.Length; i += 1) {
+            var p = this.GetPack(packIds[i]);
+            if (p != null) {
+                for (var e = 0; e < p.Entries.Length; e += 1) {
+                    var entry = p.Entries[e];
+                    for (var k = 0; k < entry.Count; k += 1) {
+                        result.Add(entry.CardId);
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    def LoadPackIds(path: string): Array<string> {
+        var ids: Array<string> = [];
+        var raw = stdio.IO.ReadAllText(path);
+        var root = json.Parse(raw) as object;
+        var packsArr = json.GetOrDefault(root, "packs", []) as Array;
+        for (var i = 0; i < packsArr.Length; i += 1) {
+            var pid = packsArr[i] as string;
+            if (this.PacksById.Has(pid)) { ids.Add(pid); }
+        }
+        if (ids.Length == 0 && this.Packs.Length > 0) {
+            for (var i = 0; i < this.Packs.Length && i < 4; i += 1) {
+                ids.Add(this.Packs[i].Id);
+            }
+        }
+        return ids;
+    }
+
+    def LoadPool(path: string): Array<string> {
+        var raw = stdio.IO.ReadAllText(path);
+        var root = json.Parse(raw) as object;
+        var packsArr = json.GetOrDefault(root, "packs", []) as Array;
+        if (packsArr.Length > 0) {
+            var pids: Array<string> = [];
+            for (var i = 0; i < packsArr.Length; i += 1) { pids.Add(packsArr[i] as string); }
+            return this.ExpandPacksToPool(pids);
+        }
+        // Backwards compatibility for legacy entries-based JSON
+        var result: Array<string> = [];
+        var entries = json.GetOrDefault(root, "entries", []) as Array;
+        for (var i = 0; i < entries.Length; i += 1) {
+            var e = entries[i] as object;
+            var id = json.GetOrDefault(e, "id", "") as string;
+            var count = json.GetOrDefault(e, "count", 1) as number;
+            if (this.ById.Has(id)) {
+                for (var k = 0; k < count; k += 1) { result.Add(id); }
+            }
+        }
+        return result;
+    }
+}

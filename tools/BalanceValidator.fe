@@ -1,0 +1,203 @@
+import stdio;
+import text;
+import math;
+import os;
+import json;
+import collections;
+import types from "../shared/Types";
+import reg from "../shared/CardRegistry";
+import matchMod from "../shared/MatchState";
+
+class CardStat {
+    var CardId = "";
+    var Name = "";
+    var Series = "core";
+    var Rarity = "white";
+    var TotalPlays = 0;
+    var WinPlays = 0;
+    var RoundAppearances = 0;
+    var RoundWins = 0;
+
+    def WinRate(): number {
+        if (this.RoundAppearances == 0) { return 0; }
+        return (this.RoundWins * 100.0) / this.RoundAppearances;
+    }
+}
+
+def PickRandomPackPool(registry: reg.CardRegistry, rng: math.RandomGenerator): Array<string> {
+    var indices: Array<number> = [];
+    for (var i = 0; i < registry.Packs.Length; i += 1) { indices.Add(i); }
+    rng.Shuffle(indices);
+    var pickedIds: Array<string> = [];
+    var count = math.Min(4, indices.Length);
+    for (var i = 0; i < count; i += 1) {
+        pickedIds.Add(registry.Packs[indices[i]].Id);
+    }
+    return registry.ExpandPacksToPool(pickedIds);
+}
+
+def RecordRoundCards(stats: collections.Map<string, CardStat>, played: Array, isWinner: bool) {
+    var seen = collections.Map<string, bool>.Create();
+    for (var i = 0; i < played.Length; i += 1) {
+        var cid = played[i] as string;
+        if (!stats.Has(cid)) { continue; }
+        var st = stats.Get(cid);
+        st.TotalPlays += 1;
+        if (isWinner) { st.WinPlays += 1; }
+        if (!seen.Has(cid)) {
+            seen.Set(cid, true);
+            st.RoundAppearances += 1;
+            if (isWinner) { st.RoundWins += 1; }
+        }
+    }
+}
+
+def SortByWinRate(list: Array<CardStat>) {
+    for (var i = 0; i < list.Length; i += 1) {
+        for (var j = i + 1; j < list.Length; j += 1) {
+            if (list[j].WinRate() > list[i].WinRate()) {
+                var tmp = list[i];
+                list[i] = list[j];
+                list[j] = tmp;
+            }
+        }
+    }
+}
+
+def SortByWinPlays(list: Array<CardStat>) {
+    for (var i = 0; i < list.Length; i += 1) {
+        for (var j = i + 1; j < list.Length; j += 1) {
+            if (list[j].WinPlays > list[i].WinPlays) {
+                var tmp = list[i];
+                list[i] = list[j];
+                list[j] = tmp;
+            }
+        }
+    }
+}
+
+def main() {
+    var args = os.Args();
+    var matchCount = 50;
+    if (args.Length >= 1) {
+        var parsed = json.Parse(args[0]) as number;
+        if (parsed >= 1) { matchCount = math.Floor(parsed); }
+    }
+
+    var registry = reg.CardRegistry();
+    registry.LoadFromDataDir("data");
+
+    var statsMap = collections.Map<string, CardStat>.Create();
+    var statsList: Array<CardStat> = [];
+    for (var i = 0; i < registry.Cards.Length; i += 1) {
+        var c = registry.Cards[i];
+        var st = CardStat();
+        st.CardId = c.Id;
+        st.Name = c.Name;
+        st.Series = c.Series;
+        st.Rarity = c.Rarity;
+        statsMap.Set(c.Id, st);
+        statsList.Add(st);
+    }
+
+    var rng = math.Random.Create(20261227);
+    var totalRounds = 0;
+    var totalTurns = 0;
+    var firstWins = 0;
+    var secondWins = 0;
+
+    for (var mIdx = 0; mIdx < matchCount; mIdx += 1) {
+        var m = matchMod.MatchState(registry, 1000 + mIdx * 37);
+        m.SetPlayerPool(0, PickRandomPackPool(registry, rng));
+        m.SetPlayerPool(1, PickRandomPackPool(registry, rng));
+
+        var safety = 0;
+        while (m.Phase != "gameover" && safety < 25) {
+            safety += 1;
+            m.AutoPrepBot(0);
+            m.AutoPrepBot(1);
+            var rep = m.ResolveBattle();
+            var winner = json.GetOrDefault(rep, "winner", 0) as number;
+            var firstSide = json.GetOrDefault(rep, "firstSide", 0) as number;
+            var turns = json.GetOrDefault(rep, "turns", 0) as number;
+            var p0Played = json.GetOrDefault(rep, "played0", []) as Array;
+            var p1Played = json.GetOrDefault(rep, "played1", []) as Array;
+
+            totalRounds += 1;
+            totalTurns += turns;
+            if (winner == firstSide) { firstWins += 1; }
+            else { secondWins += 1; }
+
+            RecordRoundCards(statsMap, p0Played, winner == 0);
+            RecordRoundCards(statsMap, p1Played, winner == 1);
+        }
+    }
+
+    var avgRounds = totalRounds / matchCount;
+    var avgTurns = totalTurns / math.Max(1, totalRounds);
+    var firstPct = (firstWins * 100.0) / math.Max(1, totalRounds);
+    var secondPct = (secondWins * 100.0) / math.Max(1, totalRounds);
+
+    stdio.Console.PrintLine("======================================================================");
+    stdio.Console.PrintLine("  ArtificialCard AI-vs-AI 对局平衡校验报告");
+    stdio.Console.PrintLine("======================================================================");
+    stdio.Console.PrintLine("模拟总场次: " + text.FormatInt(matchCount) + " 场  |  总战斗轮数: " + text.FormatInt(totalRounds) + " 轮");
+    stdio.Console.PrintLine("卡牌总数: " + text.FormatInt(registry.Cards.Length) + " 张  |  合集包总数: " + text.FormatInt(registry.Packs.Length) + " 个");
+    stdio.Console.PrintLine("平均每场轮数: " + text.FormatNumber(avgRounds, 2) + " 轮  |  平均每轮回合数: " + text.FormatNumber(avgTurns, 2) + " 回合");
+    stdio.Console.PrintLine("先手胜率(首回合4算力): " + text.FormatNumber(firstPct, 1) + "%  vs  后手胜率(首回合5算力): " + text.FormatNumber(secondPct, 1) + "%");
+    stdio.Console.PrintLine("");
+
+    // Series summary
+    var seriesKeys: Array<string> = ["core", "agent", "event"];
+    stdio.Console.PrintLine("--- 各系列综合胜率 ---");
+    for (var s = 0; s < seriesKeys.Length; s += 1) {
+        var sk = seriesKeys[s];
+        var sApp = 0;
+        var sWin = 0;
+        var sPlays = 0;
+        for (var i = 0; i < statsList.Length; i += 1) {
+            if (statsList[i].Series == sk) {
+                sApp += statsList[i].RoundAppearances;
+                sWin += statsList[i].RoundWins;
+                sPlays += statsList[i].TotalPlays;
+            }
+        }
+        var spct = 0.0;
+        if (sApp > 0) { spct = (sWin * 100.0) / sApp; }
+        stdio.Console.PrintLine("  [" + types.SeriesLabel(sk) + "]  出战轮次: " + text.FormatInt(sApp) +
+            "  |  总打出: " + text.FormatInt(sPlays) + " 次  |  平均胜率: " + text.FormatNumber(spct, 1) + "%");
+    }
+
+    // Top 10 cards most used in winning rounds
+    var byWinPlays: Array<CardStat> = [];
+    for (var i = 0; i < statsList.Length; i += 1) { byWinPlays.Add(statsList[i]); }
+    SortByWinPlays(byWinPlays);
+    stdio.Console.PrintLine("");
+    stdio.Console.PrintLine("--- 胜利回合高频使用卡牌 Top 10 ---");
+    for (var i = 0; i < 10 && i < byWinPlays.Length; i += 1) {
+        var st = byWinPlays[i];
+        stdio.Console.PrintLine("  #" + text.FormatInt(i + 1) + " [" + types.SeriesLabel(st.Series) + "][" +
+            types.RarityLabel(st.Rarity) + "] " + st.Name + "  —  胜轮打出 " + text.FormatInt(st.WinPlays) +
+            " 次  |  回合胜率 " + text.FormatNumber(st.WinRate(), 1) + "%");
+    }
+
+    // Full per-card winrate table sorted by winrate
+    SortByWinRate(statsList);
+    stdio.Console.PrintLine("");
+    stdio.Console.PrintLine("--- 全部卡牌胜率明细（按回合胜率降序） ---");
+    for (var i = 0; i < statsList.Length; i += 1) {
+        var st = statsList[i];
+        var wr = st.WinRate();
+        var tag = "均衡";
+        if (st.RoundAppearances < 8) { tag = "样本偏少"; }
+        else if (wr >= 65.0) { tag = "!! 偏强(OP)"; }
+        else if (wr <= 35.0) { tag = ".. 偏弱(WEAK)"; }
+        stdio.Console.PrintLine(
+            "  [" + types.SeriesLabel(st.Series) + "][" + types.RarityLabel(st.Rarity) + "] " + st.Name +
+            "  |  胜率: " + text.FormatNumber(wr, 1) + "% (" +
+            text.FormatInt(st.RoundWins) + "/" + text.FormatInt(st.RoundAppearances) +
+            "轮)  |  总打出: " + text.FormatInt(st.TotalPlays) + "  |  " + tag
+        );
+    }
+    stdio.Console.PrintLine("======================================================================");
+}

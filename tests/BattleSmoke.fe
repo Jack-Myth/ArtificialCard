@@ -1,0 +1,39 @@
+import stdio;
+import text;
+import reg from "../shared/CardRegistry";
+import matchMod from "../shared/MatchState";
+
+def main() {
+    var r = reg.CardRegistry();
+    r.LoadFromDataDir("data");
+    stdio.Console.PrintLine("Loaded cards: " + text.FormatInt(r.Cards.Length));
+
+    var pool = r.LoadPool("data/default_pool.json");
+    stdio.Console.PrintLine("Default pool size: " + text.FormatInt(pool.Length));
+
+    var m = matchMod.MatchState(r, 42);
+    m.SetPlayerPool(0, pool);
+    m.SetPlayerPool(1, pool);
+
+    var safety = 0;
+    while (m.Phase != "gameover" && safety < 20) {
+        safety += 1;
+        m.AutoPrepBot(0);
+        m.AutoPrepBot(1);
+        var report = m.ResolveBattle();
+        var round = report.round as number;
+        var intensity = report.intensity as number;
+        var winner = report.winner as number;
+        var loss = report.staminaLoss as number;
+        var turns = report.turns as number;
+        stdio.Console.PrintLine(
+            "Round " + text.FormatInt(round) +
+            " (Intensity " + text.FormatInt(intensity) + "): Winner=P" +
+            text.FormatInt(winner) + " in " + text.FormatInt(turns) +
+            " turns | Loser -" + text.FormatInt(loss) + " Stamina | P0 Stamina=" +
+            text.FormatInt(m.Players[0].Stamina) + " (FP " + text.FormatInt(m.Players[0].Firepower) +
+            ") vs P1 Stamina=" + text.FormatInt(m.Players[1].Stamina) + " (FP " + text.FormatInt(m.Players[1].Firepower) + ")"
+        );
+    }
+    stdio.Console.PrintLine("Match finished! Winner: P" + text.FormatInt(m.MatchWinner));
+}

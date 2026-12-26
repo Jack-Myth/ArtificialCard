@@ -1,0 +1,9 @@
+{
+  "name": "默认架构师牌库",
+  "packs": [
+    "pack_core_foundation",
+    "pack_core_flagship",
+    "pack_agent_ide",
+    "pack_event_epoch"
+  ]
+}

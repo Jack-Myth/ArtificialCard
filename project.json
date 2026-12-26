@@ -1,0 +1,11 @@
+{
+  "name": "ArtificialCard",
+  "entry": "client/Main.fe",
+  "outputDir": "dist",
+  "gui": true,
+  "assets": [
+    "vendor/RenderKit/src/shaders>rk/shaders",
+    "assets",
+    "data"
+  ]
+}

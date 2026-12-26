@@ -1,0 +1,271 @@
+import math;
+import text;
+import types from "./Types";
+import reg from "./CardRegistry";
+import battle from "./BattleEngine";
+
+export class PlayerMatchData {
+    var Side = 0;
+    var Name = "架构师";
+    var Stamina = 50;
+    var MaxStamina = 50;
+    var Firepower = 1;
+    var Diamonds = 4;
+    var Pool: Array<string> = [];
+    var Deck: Array<string> = [];
+    var PendingOffer: Array<string> = [];
+    var Ready = false;
+
+    def ToPublicState(includePrivate: bool): object {
+        var deckOut: Array<string> = [];
+        var offerOut: Array<string> = [];
+        if (includePrivate) {
+            for (var i = 0; i < this.Deck.Length; i += 1) { deckOut.Add(this.Deck[i]); }
+            for (var i = 0; i < this.PendingOffer.Length; i += 1) { offerOut.Add(this.PendingOffer[i]); }
+        }
+        return {
+            side: this.Side,
+            name: this.Name,
+            stamina: this.Stamina,
+            maxStamina: this.MaxStamina,
+            firepower: this.Firepower,
+            diamonds: this.Diamonds,
+            deckCount: this.Deck.Length,
+            poolCount: this.Pool.Length,
+            ready: this.Ready,
+            deck: deckOut,
+            pendingOffer: offerOut
+        };
+    }
+}
+
+export class MatchState {
+    var Registry: reg.CardRegistry;
+    var Players: Array<PlayerMatchData> = [];
+    var Round = 1;
+    var Intensity = 2;
+    var Phase = "prep"; // "prep" | "gameover"
+    var MatchWinner = -1;
+    private var rng: math.RandomGenerator;
+
+    def MatchState(registry: reg.CardRegistry, seed: number = 0) {
+        this.Registry = registry;
+        if (seed > 0) { this.rng = math.Random.Create(seed); }
+        else { this.rng = math.Random.Create(); }
+        this.InitPlayers();
+    }
+
+    private def InitPlayers() {
+        var cfg = this.Registry.Config;
+        this.Players.SetLength(0);
+        for (var s = 0; s < 2; s += 1) {
+            var p = PlayerMatchData();
+            p.Side = s;
+            p.Stamina = cfg.InitialStamina;
+            p.MaxStamina = cfg.InitialStamina;
+            p.Firepower = cfg.InitialFirepower;
+            p.Diamonds = cfg.InitialDiamonds;
+            if (s == 0) { p.Name = "玩家 A"; }
+            else { p.Name = "AI 对手"; }
+            this.Players.Add(p);
+        }
+        this.Round = 1;
+        this.Intensity = this.Registry.GetLevelForRound(1).Intensity;
+        this.Phase = "prep";
+        this.MatchWinner = -1;
+    }
+
+    def SetPlayerPool(side: number, pool: Array<string>) {
+        var p = this.Players[side];
+        p.Pool.SetLength(0);
+        for (var i = 0; i < pool.Length; i += 1) { p.Pool.Add(pool[i]); }
+        // Give 4 starter white/green cards into deck so round 1 is playable even before drawing
+        p.Deck.SetLength(0);
+        var starter = 0;
+        for (var i = 0; i < p.Pool.Length && starter < 4; i += 1) {
+            var c = this.Registry.Get(p.Pool[i]);
+            if (c != null && (c.Rarity == "white" || c.Rarity == "green")) {
+                p.Deck.Add(c.Id);
+                starter += 1;
+            }
+        }
+    }
+
+    private def RollRarityIndex(): number {
+        var lv = this.Registry.GetLevelForRound(this.Round);
+        var total = 0;
+        for (var i = 0; i < lv.Weights.Length; i += 1) { total += lv.Weights[i]; }
+        if (total <= 0) { return 0; }
+        var roll = this.rng.Range(0, total);
+        var acc = 0;
+        for (var i = 0; i < lv.Weights.Length; i += 1) {
+            acc += lv.Weights[i];
+            if (roll < acc) { return i; }
+        }
+        return 0;
+    }
+
+    private def PickCardFromPoolByRarity(pool: Array<string>, targetRarityIdx: number): string {
+        var order = types.RarityOrder();
+        // Downward fallback if no cards of target rarity exist in pool
+        for (var r = targetRarityIdx; r >= 0; r -= 1) {
+            var targetName = order[r];
+            var candidates: Array<string> = [];
+            for (var i = 0; i < pool.Length; i += 1) {
+                var c = this.Registry.Get(pool[i]);
+                if (c != null && c.Rarity == targetName) { candidates.Add(c.Id); }
+            }
+            if (candidates.Length > 0) {
+                return this.rng.Choice(candidates) as string;
+            }
+        }
+        if (pool.Length > 0) { return this.rng.Choice(pool) as string; }
+        return "";
+    }
+
+    def RequestDrawOffer(side: number): string {
+        if (this.Phase != "prep") { return "当前不是整备阶段"; }
+        var p = this.Players[side];
+        if (p.Ready) { return "已准备就绪，无法继续抽卡"; }
+        if (p.PendingOffer.Length > 0) { return "请先从当前三张牌中选取一张"; }
+        if (p.Diamonds < 1) { return "钻石不足！"; }
+        if (p.Pool.Length == 0) { return "牌库为空！"; }
+
+        p.Diamonds -= 1;
+        p.PendingOffer.SetLength(0);
+        for (var k = 0; k < 3; k += 1) {
+            var rIdx = this.RollRarityIndex();
+            var picked = this.PickCardFromPoolByRarity(p.Pool, rIdx);
+            if (picked != "") { p.PendingOffer.Add(picked); }
+        }
+        return "";
+    }
+
+    def PickOffer(side: number, offerIdx: number): string {
+        if (this.Phase != "prep") { return "当前不是整备阶段"; }
+        var p = this.Players[side];
+        if (offerIdx < 0 || offerIdx >= p.PendingOffer.Length) { return "无效的选项"; }
+        var maxDeck = this.Registry.Config.MaxDeckSize;
+        if (p.Deck.Length >= maxDeck) {
+            return "牌组已达上限（" + text.FormatInt(maxDeck) + " 张），请先在左侧牌组列表移出一张旧牌！";
+        }
+        var chosen = p.PendingOffer[offerIdx];
+        p.Deck.Add(chosen);
+        p.PendingOffer.SetLength(0);
+        return "";
+    }
+
+    def SkipOffer(side: number): string {
+        if (this.Phase != "prep") { return "当前不是整备阶段"; }
+        var p = this.Players[side];
+        if (p.PendingOffer.Length == 0) { return "当前没有待选卡牌"; }
+        p.PendingOffer.SetLength(0);
+        return "";
+    }
+
+    def RemoveDeckCard(side: number, deckIdx: number): string {
+        if (this.Phase != "prep") { return "当前不是整备阶段"; }
+        var p = this.Players[side];
+        if (p.Deck.Length <= 4) { return "牌组至少保留 4 张牌"; }
+        if (deckIdx < 0 || deckIdx >= p.Deck.Length) { return "无效索引"; }
+        p.Deck.RemoveAt(deckIdx);
+        return "";
+    }
+
+    def AutoPrepBot(side: number) {
+        var bot = this.Players[side];
+        while (bot.Diamonds > 0) {
+            var err = this.RequestDrawOffer(side);
+            if (err != "") { break; }
+            // Bot prefers highest rarity card among the 3 offers
+            var bestIdx = 0;
+            var bestScore = -1;
+            for (var i = 0; i < bot.PendingOffer.Length; i += 1) {
+                var c = this.Registry.Get(bot.PendingOffer[i]);
+                if (c != null) {
+                    var score = types.RarityIndex(c.Rarity) * 10;
+                    if (c.Type == "hero") { score += 5; }
+                    if (score > bestScore) { bestScore = score; bestIdx = i; }
+                }
+            }
+            // If bot deck is at cap, drop its lowest-rarity card first
+            if (bot.Deck.Length >= this.Registry.Config.MaxDeckSize) {
+                var worstIdx = 0;
+                var worstRarity = 99;
+                for (var d = 0; d < bot.Deck.Length; d += 1) {
+                    var dc = this.Registry.Get(bot.Deck[d]);
+                    var rv = 0;
+                    if (dc != null) { rv = types.RarityIndex(dc.Rarity); }
+                    if (rv < worstRarity) { worstRarity = rv; worstIdx = d; }
+                }
+                bot.Deck.RemoveAt(worstIdx);
+            }
+            this.PickOffer(side, bestIdx);
+        }
+        bot.Ready = true;
+    }
+
+    def ResolveBattle(): object {
+        var engine = battle.BattleEngine(this.Registry);
+        var res = engine.RunBattle(this.Players[0].Deck, this.Players[1].Deck);
+        var cfg = this.Registry.Config;
+
+        var winner = res.Winner;
+        var loser = 1 - winner;
+        var wPlayer = this.Players[winner];
+        var lPlayer = this.Players[loser];
+
+        // Update firepower: winner rises, loser drops
+        wPlayer.Firepower += cfg.FirepowerWinDelta;
+        lPlayer.Firepower = math.Max(cfg.MinFirepower, lPlayer.Firepower + cfg.FirepowerLoseDelta);
+
+        // Stamina loss = current Intensity + winner's Firepower
+        var staminaLoss = this.Intensity + wPlayer.Firepower;
+        lPlayer.Stamina = math.Max(0, lPlayer.Stamina - staminaLoss);
+
+        // Diamond rewards
+        wPlayer.Diamonds += cfg.WinDiamondReward;
+        lPlayer.Diamonds += cfg.LoseDiamondReward;
+
+        var finishedRound = this.Round;
+        var finishedIntensity = this.Intensity;
+
+        if (lPlayer.Stamina <= 0) {
+            this.Phase = "gameover";
+            this.MatchWinner = winner;
+        } else {
+            this.Round += 1;
+            this.Intensity = this.Registry.GetLevelForRound(this.Round).Intensity;
+            this.Players[0].Ready = false;
+            this.Players[1].Ready = false;
+        }
+
+        return {
+            round: finishedRound,
+            intensity: finishedIntensity,
+            winner: winner,
+            firstSide: res.FirstSide,
+            staminaLoss: staminaLoss,
+            turns: res.Turns,
+            finalHp0: res.FinalHp0,
+            finalHp1: res.FinalHp1,
+            played0: res.Played0,
+            played1: res.Played1,
+            events: res.Events
+        };
+    }
+
+    def BuildSyncMessage(forSide: number): object {
+        return {
+            type: "state_sync",
+            yourSide: forSide,
+            round: this.Round,
+            intensity: this.Intensity,
+            maxDeckSize: this.Registry.Config.MaxDeckSize,
+            phase: this.Phase,
+            matchWinner: this.MatchWinner,
+            p0: this.Players[0].ToPublicState(forSide == 0),
+            p1: this.Players[1].ToPublicState(forSide == 1)
+        };
+    }
+}
