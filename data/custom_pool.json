@@ -1,101 +1,11 @@
 {
-  "entries": [
-    {
-      "count": 4,
-      "id": "token_burst"
-    },
-    {
-      "count": 3,
-      "id": "cache_shield"
-    },
-    {
-      "count": 3,
-      "id": "weight_patch"
-    },
-    {
-      "count": 3,
-      "id": "lora_adapter"
-    },
-    {
-      "count": 2,
-      "id": "temp_spike"
-    },
-    {
-      "count": 2,
-      "id": "rlhf_align"
-    },
-    {
-      "count": 3,
-      "id": "int4_quant"
-    },
-    {
-      "count": 2,
-      "id": "flash_attn"
-    },
-    {
-      "count": 2,
-      "id": "attention_lock"
-    },
-    {
-      "count": 2,
-      "id": "prompt_inject"
-    },
-    {
-      "count": 2,
-      "id": "gpu_embargo"
-    },
-    {
-      "count": 2,
-      "id": "hero_perplexity"
-    },
-    {
-      "count": 2,
-      "id": "moe_routing"
-    },
-    {
-      "count": 1,
-      "id": "opensource_wave"
-    },
-    {
-      "count": 2,
-      "id": "hero_deepseek"
-    },
-    {
-      "count": 1,
-      "id": "hero_kimi"
-    },
-    {
-      "count": 1,
-      "id": "hero_qwen"
-    },
-    {
-      "count": 1,
-      "id": "hero_grok"
-    },
-    {
-      "count": 1,
-      "id": "grad_explode"
-    },
-    {
-      "count": 1,
-      "id": "hero_chatgpt"
-    },
-    {
-      "count": 1,
-      "id": "hero_claude"
-    },
-    {
-      "count": 1,
-      "id": "hero_gemini"
-    },
-    {
-      "count": 1,
-      "id": "agi_singularity"
-    },
-    {
-      "count": 1,
-      "id": "compute_singularity"
-    }
-  ],
-  "name": "自定义架构师牌库"
+  "name": "自定义架构师牌库",
+  "packs": [
+    "pack_core_foundation",
+    "pack_core_flagship",
+    "pack_core_opensource",
+    "pack_core_singularity",
+    "pack_event_storm",
+    "pack_event_epoch"
+  ]
 }

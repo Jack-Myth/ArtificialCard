@@ -391,12 +391,7 @@ export class GameUI {
             if (heroCount >= 8) {
                 heroInfo = heroInfo + "（已达 8 张上限，不再摸出英雄牌）";
             } else if (heroCount > 0) {
-                var penWhole = (heroCount * 25) / 2;
-                var penStr = text.FormatInt(penWhole);
-                if ((heroCount % 2) == 1) {
-                    penStr = text.FormatInt((heroCount * 25 - 1) / 2) + ".5";
-                }
-                heroInfo = heroInfo + "（英雄摸取概率修正 -" + penStr + "%）";
+                heroInfo = heroInfo + "（英雄摸取概率修正 -" + text.FormatNumber(heroCount * 12.5) + "%）";
             } else {
                 heroInfo = heroInfo + "（英雄摸取概率无惩罚）";
             }

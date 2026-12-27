@@ -26,6 +26,7 @@ export class HeroUnit {
 }
 
 export class EffectUnit {
+    var Uid = 0;
     var CardId = "";
     var Name = "";
     var Rarity = "green";
@@ -37,6 +38,7 @@ export class EffectUnit {
 
     def ToSnapshot(): object {
         return {
+            uid: this.Uid,
             cardId: this.CardId,
             name: this.Name,
             rarity: this.Rarity,
@@ -133,6 +135,7 @@ export class BattleEngine {
     private var played1: Array<string> = [];
     private var events: Array<object> = [];
     private var currentTurn = 0;
+    private var nextEffectUid = 1;
 
     def BattleEngine(registry: reg.CardRegistry, seed: number = 0) {
         this.registry = registry;
@@ -442,6 +445,8 @@ export class BattleEngine {
                 me.Hand.RemoveAt(i);
                 this.RecordPlayed(side, cardId);
                 var eff = EffectUnit();
+                eff.Uid = this.nextEffectUid;
+                this.nextEffectUid += 1;
                 eff.CardId = defCard.Id;
                 eff.Name = defCard.Name;
                 eff.Rarity = defCard.Rarity;
@@ -529,6 +534,7 @@ export class BattleEngine {
         this.played0.SetLength(0);
         this.played1.SetLength(0);
         this.currentTurn = 0;
+        this.nextEffectUid = 1;
 
         for (var s = 0; s < 2; s += 1) {
             var f = FighterState();
